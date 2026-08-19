@@ -61,6 +61,7 @@ class ModeData:
         self.is_dragging = False
         self.is_playing = False
         self.drag_value = 0
+        self.view = "biome"
 
 class ImperialGame:
     def ix(self, x):
@@ -112,7 +113,7 @@ class ImperialGame:
         plate_map = np.zeros([self.map.dim.x, self.map.dim.y], dtype=int)
         self.map.generator.lines(plate_map, 10, volc_tile)
         plates = self.map.generator.plates(plate_map, volc_tile, 500)
-        land_plates = self.map.generator.choose_land_plates(plates, 0.3)
+        land_plates = self.map.generator.random_land_plates(plates, 0.3)
 
         # Generate the main continents
         self.map.generator.continental(self.map.tile, plate_map, land_plates, 80, volc_tile)
@@ -132,7 +133,8 @@ class ImperialGame:
         plate_map = np.zeros([self.map.dim.x, self.map.dim.y], dtype=int)
         self.map.generator.lines(plate_map, 10, volc_tile)
         plates = self.map.generator.plates(plate_map, volc_tile, 500)
-        land_plates = self.map.generator.choose_land_plates(plates, 0.25)
+        # land_plates = self.map.generator.centralized_land_plates(plates, 0.2, centers=4, irregularity=0.5)
+        land_plates = self.map.generator.random_land_plates(plates, 0.3)
 
         # Generate the main continents
         self.map.generator.continental(self.map.tile, plate_map, land_plates, 96, volc_tile)
@@ -144,8 +146,8 @@ class ImperialGame:
 
         #self.map.generator.outline(self.map.tile, 201)
         # Todo: River Generation
-        river_map = np.zeros([self.map.dim.x, self.map.dim.y], dtype=int)
-        self.map.generator.river(self.map.tile, river_map)
+        self.map.generator.river(self.map.tile, wet_river_chance=1, trials=8)
+        self.map.generator.river(self.map.tile, wet_river_chance=0.5, trials=4, granularity=0.1)
 
         # Todo: Biome Generation
         biome_map = np.zeros([self.map.dim.x, self.map.dim.y], dtype=int)
@@ -226,7 +228,7 @@ class ImperialGame:
 
         self.draw_mouse_info()
 
-    def create_region_cache(self):
+    def create_region_cache_biome(self):
         for region_x in range(math.ceil(self.map.dim.x / self.graphics.region_size)):
             region_row = []
             for region_y in range(math.ceil(self.map.dim.y / self.graphics.region_size)):
@@ -275,6 +277,22 @@ class ImperialGame:
                 region_row.append(region_map)
             self.graphics.region.append(region_row)
 
+    def create_region_cache_topography(self):
+        for region_x in range(math.ceil(self.map.dim.x / self.graphics.region_size)):
+            region_row = []
+            for region_y in range(math.ceil(self.map.dim.y / self.graphics.region_size)):
+                region_map = pygame.Surface((self.graphics.region_size, self.graphics.region_size))
+                for col in range(min(self.graphics.region_size, self.map.dim.x - self.graphics.region_size*region_x)):
+                    for row in range(min(self.graphics.region_size, self.map.dim.y - self.graphics.region_size*region_y)):
+                        x = self.graphics.region_size*region_x + col
+                        y = self.graphics.region_size*region_y + row
+
+                        color = self.graphics.color[get_height(self.map.tile[x][y])]
+
+                        pygame.draw.rect(region_map, color,(col, row, 1, 1))
+                region_row.append(region_map)
+            self.graphics.region.append(region_row)
+
     def create_loading_bar_cache(self, color_range=(0,0)):
         cache = pygame.Surface((self.graphics.loading_bar_rect[2], self.graphics.loading_bar_rect[3]))
         cache.fill(self.graphics.color[color_range[0]])
@@ -308,7 +326,11 @@ class ImperialGame:
                     pixel_y += size[1]
                 pixel_x += size[0]
         else:
-            self.create_region_cache()
+            self.graphics.region = []
+            if self.mode.view == "biome":
+                self.create_region_cache_biome()
+            elif self.mode.view == "topography":
+                self.create_region_cache_topography()
             self.graphics.region_prepared = True
 
     def draw_mouse_info(self):
@@ -371,6 +393,14 @@ class ImperialGame:
             if event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_SPACE:
                     self.mode.is_playing = not self.mode.is_playing
+
+                if event.key == pygame.K_v:
+                    if self.mode.view == "biome":
+                        self.mode.view = "topography"
+                        self.graphics.region_prepared = False
+                    elif self.mode.view == "topography":
+                        self.mode.view = "biome"
+                        self.graphics.region_prepared = False
 
 
 
