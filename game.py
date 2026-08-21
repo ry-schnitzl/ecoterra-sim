@@ -42,6 +42,7 @@ class GraphicData:
         self.loading_bar_rect = (100, 600, 500, 50)
         self.loading_bar_fill = 0
         self.loading_bar = Surface((500, 50))
+        self.loading_bar_message = "Loading . . ."
 
 
 class MapData:
@@ -129,29 +130,32 @@ class ImperialGame:
         self.map.generator.loading_bar = lambda completed: self.update_with_loading_bar(completed)
 
         # Create the plate map first
-        volc_tile = -1
         plate_map = np.zeros([self.map.dim.x, self.map.dim.y], dtype=int)
-        self.map.generator.lines(plate_map, 10, volc_tile)
-        plates = self.map.generator.plates(plate_map, volc_tile, 500)
+        self.map.generator.lines(plate_map, 8)
+        self.graphics.loading_bar_message = "Forging World Plates . . ."
+        plates = self.map.generator.plates(plate_map, min_size=500)
         # land_plates = self.map.generator.centralized_land_plates(plates, 0.2, centers=4, irregularity=0.5)
-        land_plates = self.map.generator.random_land_plates(plates, 0.3)
+        land_plates = self.map.generator.random_land_plates(plates, 0.23)
 
         # Generate the main continents
-        self.map.generator.continental(self.map.tile, plate_map, land_plates, 96, volc_tile)
+        self.graphics.loading_bar_message = "Raising the Foundations of the Earth . . ."
+        self.map.generator.continental(self.map.tile, plate_map, land_plates, 95)
 
         # Create the tectonic map, and add tectonic effects to the continental map
         tectonic_map = np.zeros([self.map.dim.x, self.map.dim.y], dtype=int)
+        self.graphics.loading_bar_message = "Analyzing Tectonic Activity . . ."
         self.map.generator.tectonics(tectonic_map, plate_map)
-        self.map.generator.apply_tectonic_effects(self.map.tile, tectonic_map, 0, 96)
+        self.graphics.loading_bar_message = "Materializing Mountain Ranges . . ."
+        self.map.generator.apply_tectonic_effects(self.map.tile, tectonic_map, 0, 95)
 
-        #self.map.generator.outline(self.map.tile, 201)
-        # Todo: River Generation
-        self.map.generator.river(self.map.tile, wet_river_chance=1, trials=8)
-        self.map.generator.river(self.map.tile, wet_river_chance=0.5, trials=4, granularity=0.1)
+        # Generate two waves of rivers
+        self.graphics.loading_bar_message = "Spawning River Systems . . ."
+        self.map.generator.generate_rivers(self.map.tile, wet_river_chance=1, trials=8)
+        self.map.generator.generate_rivers(self.map.tile, wet_river_chance=0.5, trials=8, granularity=0.1)
 
-        # Todo: Biome Generation
-        biome_map = np.zeros([self.map.dim.x, self.map.dim.y], dtype=int)
-        self.map.generator.create_biome_map(self.map.tile, biome_map)
+        # Generate the biome distribution
+        self.graphics.loading_bar_message = "Populating the Biosphere . . ."
+        self.map.generator.generate_biomes(self.map.tile)
 
         self.map.is_generated = True
 
@@ -379,6 +383,15 @@ class ImperialGame:
         pygame.draw.rect(self.screen, cfg.LIGHT_GRAY, self.graphics.loading_bar_rect)
         area = (0, 0, self.graphics.loading_bar.get_width() * self.graphics.loading_bar_fill, self.graphics.loading_bar.get_height())
         self.screen.blit(self.graphics.loading_bar, self.graphics.loading_bar_rect[0:2], area=area)
+
+        font_size = self.graphics.loading_bar_rect[3] // 3
+        font = pygame.font.SysFont('Felix Titling', font_size, bold=True)
+        message = font.render(self.graphics.loading_bar_message, 1, (133, 120, 11))
+        width = len(self.graphics.loading_bar_message) * (font_size // 2)
+        message_x = self.graphics.loading_bar_rect[0] + 0.5 * self.graphics.loading_bar_rect[2] - 0.5 * width
+        message_y = self.graphics.loading_bar_rect[1] + 0.5 * self.graphics.loading_bar_rect[3] - 0.5 * font_size
+        self.screen.blit(message, (message_x, message_y))
+
         pygame.display.update(self.graphics.loading_bar_rect)
 
 

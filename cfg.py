@@ -3,15 +3,30 @@ WHITE = (255, 255, 255)
 LIGHT_GRAY = (204, 208, 219)
 
 basal = 0
-shallow = 20
+shallows = 20
 tides = 28
 beach = 32
-vegetation = 36
-hills = 40
-mountains = 56
-rockies = 72
-snowy = 96
+lowlands = 36
+plains = 40
+mountains = 60
+snow_caps = 80
+height_limit = 95
 biome_slice = 64
+
+river = 1 * biome_slice
+desert = 2 * biome_slice
+scrubland = 3 * biome_slice
+montane = 4 * biome_slice
+mediterranean = 5 * biome_slice
+steppe = 6 * biome_slice
+tundra = 7 * biome_slice
+savannah = 8 * biome_slice
+thornforest = 9 * biome_slice
+tiaga = 10 * biome_slice
+tropics = 11 * biome_slice
+rainforest = 12 * biome_slice
+deciduous = 13 * biome_slice
+
 
 biome_name = ["Generic", "River",
               "Desert", "Scrubland", "Montane",
@@ -34,82 +49,82 @@ def is_different_biome(tile_a, tile_b):
     return get_biome(tile_a) != get_biome(tile_b)
 
 biome_color_stages = [
-                    [0, (15, 35, 120)],             # Basal Ocean
-                    [20, (18, 46, 184)],            # Shallow Ocean
-                    [31,(12, 240, 217)],
-                    [32,(235, 232, 174)],           # Beach  - - - Generic
-                    [36,(62, 161, 55)],             # Vegetation
-                    [56,(56, 47, 38)],              # Mountains
-                    [72, (220, 220, 220)],          # Rockies
-                    [95, (255,255,255)],            # Snowy
-                    [96, (67, 244, 202)],          # River Variants (Starts at beach and works upward every 50)
-                    [100, (92, 159, 167)],
-                    [120, (55, 70, 86)],
-                    [136, (119, 119, 180)],
-                    [159, (186, 221, 219)],
-                    [160, (235, 204, 164)],  # Beach --- Desert        # Dry Hot
-                    [164, (235, 204, 109)],
-                    [184, (115, 96, 39)],
-                    [200, (150, 87, 53)],
-                    [223, (143, 123, 101)],
-                    [224, (237, 234, 158)],  # Beach --- Scrubland
-                    [228, (154, 168, 47)],
-                    [248, (87, 59, 17)],
-                    [264, (222, 149, 89)],
-                    [287, (130, 127, 109)],
-                    [288, (235, 235, 209)],  # Beach --- Montane                    #             V
-                    [292, (102, 148, 13)],
-                    [312, (20, 110, 24)],
-                    [328, (209, 178, 155)],
-                    [351, (255, 255, 255)],
-                    [352, (235, 200, 163)],  # Beach --- Mediterranean
-                    [356, (71, 201, 6)],
-                    [376, (74, 99, 36)],
-                    [392, (201, 219, 176)],
-                    [415, (255, 255, 255)],
-                    [416, (235, 177, 114)],  # Beach --- Steppe
-                    [420, (137, 196, 32)],
-                    [440, (84, 80, 12)],
-                    [452, (178, 199, 147)],
-                    [456, (181, 100, 55)],
-                    [479, (255, 255, 255)],
-                    [480, (235, 202, 101)],  # Beach --- Tundra             # Dry Cold      # Livability  |
-                    [484, (211, 245, 240)],
-                    [488, (194, 219, 175)],
-                    [504, (93, 134, 150)],
-                    [516, (107, 51, 9)],
-                    [528, (194, 218, 230)],
-                    [543, (255, 255, 255)],
-                    [544, (157, 125, 110)],  # Beach ---  Savannah          # Wet Hot 186, 102, 88 , 12, 240, 217
-                    [548, (217, 157, 37)],
-                    [556, (148, 186, 31)],
-                    [578, (97, 56, 26)],
-                    [594, (250, 215, 94)],
-                    [607, (255, 255, 255)],
-                    [608, (191, 167, 136)],  # Beach --- Thornforest       # Wet Cold
-                    [612, (131, 224, 118)],
-                    [632, (71, 97, 20)],
-                    [648, (176, 133, 69)],
-                    [671, (199, 193, 176)],
-                    [672, (169, 184, 102)],    # Beach --- Tiaga                              #             |
-                    [676, (67, 194, 41)],
-                    [692, (16, 79, 23)],
-                    [696, (12, 55, 61)],
-                    [712, (195, 229, 237)],
-                    [735, (255, 255, 255)],
-                    [736, (103, 114, 67)],  # Beach --- Tropics
-                    [740, (4, 179, 41)],
-                    [760, (4, 61, 7)],
-                    [776, (42, 84, 12)],
-                    [799, (128, 153, 119)],
-                    [800, (156, 145, 62)],  # Beach --- Rainforest
-                    [804, (7, 168, 58)],
-                    [824, (17, 79, 40)],
-                    [840, (105, 121, 101)],
-                    [863, (73, 71, 79)],
-                    [864, (186, 130, 90)],  # Beach --- Deciduous
-                    [868, (94, 196, 32)],
-                    [888, (78, 107, 81)],
-                    [904, (148, 156, 166)],
-                    [927, (255, 255, 255)],
+                    [basal,                         (15, 35, 120)],
+                    [shallows,                      (18, 46, 184)],
+                    [beach - 1,                     (12, 240, 217)],
+                    [beach,                         (235, 232, 174)],
+                    [lowlands,                      (62, 161, 55)],
+                    [mountains,                     (56, 47, 38)],
+                    [snow_caps,                     (220, 220, 220)],
+                    [height_limit,                  (255,255,255)],
+                    [river + beach,                 (67, 244, 202)],
+                    [river + lowlands,              (92, 159, 167)],
+                    [river + mountains,             (55, 70, 86)],
+                    [river + snow_caps,             (119, 119, 180)],
+                    [river + height_limit,          (186, 221, 219)],
+                    [desert + beach,                (235, 204, 164)],
+                    [desert + lowlands,             (235, 204, 109)],
+                    [desert + mountains,            (115, 96, 39)],
+                    [desert + snow_caps,            (150, 87, 53)],
+                    [desert + height_limit,         (143, 123, 101)],
+                    [scrubland + beach,             (237, 234, 158)],
+                    [scrubland + lowlands,          (154, 168, 47)],
+                    [scrubland + mountains,         (87, 59, 17)],
+                    [scrubland + snow_caps,         (222, 149, 89)],
+                    [scrubland + height_limit,      (130, 127, 109)],
+                    [montane + beach,               (235, 235, 209)],
+                    [montane + lowlands,            (102, 148, 13)],
+                    [montane + mountains,           (20, 110, 24)],
+                    [montane + snow_caps,           (209, 178, 155)],
+                    [montane + height_limit,        (255, 255, 255)],
+                    [mediterranean + beach,         (235, 200, 163)],
+                    [mediterranean + lowlands,      (71, 201, 6)],
+                    [mediterranean + mountains,     (74, 99, 36)],
+                    [mediterranean + snow_caps,     (201, 219, 176)],
+                    [mediterranean + height_limit,  (255, 255, 255)],
+                    [steppe + beach,                (235, 177, 114)],
+                    [steppe + lowlands,             (137, 196, 32)],
+                    [steppe + mountains,            (84, 80, 12)],
+                    [steppe + mountains + 12,       (178, 199, 147)],
+                    [steppe + snow_caps,            (181, 100, 55)],
+                    [steppe + height_limit,         (255, 255, 255)],
+                    [tundra + beach,                (235, 202, 101)],
+                    [tundra + lowlands,             (211, 245, 240)],
+                    [tundra + lowlands + 4,         (194, 219, 175)],
+                    [tundra + mountains,            (93, 134, 150)],
+                    [tundra + mountains + 12,       (107, 51, 9)],
+                    [tundra + snow_caps,            (194, 218, 230)],
+                    [tundra + height_limit,         (255, 255, 255)],
+                    [savannah + beach,              (157, 125, 110)],
+                    [savannah + lowlands,           (217, 157, 37)],
+                    [savannah + lowlands + 8,       (148, 186, 31)],
+                    [savannah + mountains,          (97, 56, 26)],
+                    [savannah + snow_caps,          (250, 215, 94)],
+                    [savannah + height_limit,       (255, 255, 255)],
+                    [thornforest + beach,           (191, 167, 136)],
+                    [thornforest + lowlands,        (131, 224, 118)],
+                    [thornforest + mountains,       (71, 97, 20)],
+                    [thornforest + snow_caps,       (176, 133, 69)],
+                    [thornforest + height_limit,    (199, 193, 176)],
+                    [tiaga + beach,                 (169, 184, 102)],
+                    [tiaga + lowlands,              (67, 194, 41)],
+                    [tiaga + lowlands + 16,         (16, 79, 23)],
+                    [tiaga + mountains,             (12, 55, 61)],
+                    [tiaga + snow_caps,             (195, 229, 237)],
+                    [tiaga + height_limit,          (255, 255, 255)],
+                    [tropics + beach,               (103, 114, 67)],
+                    [tropics + lowlands,            (4, 179, 41)],
+                    [tropics + mountains,           (4, 61, 7)],
+                    [tropics + snow_caps,           (42, 84, 12)],
+                    [tropics + height_limit,        (128, 153, 119)],
+                    [rainforest + beach,            (156, 145, 62)],
+                    [rainforest + lowlands,         (7, 168, 58)],
+                    [rainforest + mountains,        (17, 79, 40)],
+                    [rainforest + snow_caps,        (105, 121, 101)],
+                    [rainforest + height_limit,     (73, 71, 79)],
+                    [deciduous + beach,             (186, 130, 90)],
+                    [deciduous + lowlands,          (94, 196, 32)],
+                    [deciduous + mountains,         (78, 107, 81)],
+                    [deciduous + snow_caps,         (148, 156, 166)],
+                    [deciduous + height_limit,      (255, 255, 255)],
                     ]
