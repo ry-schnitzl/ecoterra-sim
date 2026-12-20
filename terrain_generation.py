@@ -3,6 +3,8 @@ import heapq
 import math
 import random
 import statistics
+from collections import deque
+from itertools import repeat
 
 import numpy as np
 import cfg
@@ -36,6 +38,15 @@ def point_segment_distance(px, py, x1, y1, x2, y2):
     closest_y = y1 + t * dy
 
     return math.hypot(px - closest_x, py - closest_y)
+
+def point_segment_distance_many(px, py, x1, y1, x2, y2):
+    """Same as point_segment_distance, but for whole arrays of points at once."""
+    dx = x2 - x1
+    dy = y2 - y1
+    length_squared = dx * dx + dy * dy
+    if length_squared == 0: return np.hypot(px - x1, py - y1)
+    t = np.clip(((px - x1) * dx + (py - y1) * dy) / length_squared, 0, 1)
+    return np.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
 
 def orientation(p, q, r):
     """
@@ -96,6 +107,17 @@ class Simplex2D:
     def clamped(self, x, y, seed, low=-1, high=1):
         return clamp(self(x, y, seed), low, high)
     
+    def many(self, xs, ys, seed):
+        """Same as calling the noise, but for whole arrays of coordinates at once. Much faster than one by one."""
+        values = map(snoise2, (xs / self.width / self.scale).tolist(), (ys / self.height / self.scale).tolist(),
+                     repeat(self.octaves), repeat(self.persistence), repeat(self.lacunarity),
+                     repeat(1 / self.scale), repeat(1 / self.scale), repeat(seed % 256))
+        return self.amplitude * np.fromiter(values, dtype=float, count=len(xs))
+
+    def clamped_many(self, xs, ys, seed):
+        """Same as clamped, but for whole arrays of coordinates at once."""
+        return np.clip(self.many(xs, ys, seed), -1, 1)
+
     def normed(self, x, y, seed):
         return 0.5 * (1 + self.clamped(x, y, seed))
     
@@ -517,43 +539,61 @@ class TerrainGenerator:
         angle_bias = random.uniform(0, 2 * math.pi)
         self.loading_bar_reset()
 
-        # Go through each coordinate and calculate the noise value for the height map
+        # Use each plate's travel direction to inform how the smoothness calculation will be made
+        # Count the land tiles forwards, backwards, left, and right of every tile,
+        # with the left and right sides scaled by the lateral scale. This is done for a whole plate at a time
+        land = np.array(land_plates, dtype=int)[plate_map].ravel()
+        land_count = land.copy()
+        for plate, tiles in self.tiles_by_plate(plate_map):
+            dx, dy = self.plate_dir(plate)
+            for d in range(smooth_range):
+                for step_x, step_y in ((dx * d, dy * d), (-lateral_scale * dy * d, lateral_scale * dx * d),
+                                       (-dx * d, -dy * d), (lateral_scale * dy * d, -lateral_scale * dx * d)):
+                    land_count[tiles] += land[self.step_tiles(tiles, step_x, step_y)]
+
+        # This multiplier will be used to scale up the heightmap to the desired height / ocean height
+        multiplier = land_count.reshape(self.width, self.height) / (smooth_range * 4 + 1)
+        multiplier = (1 - multiplier) * ocean_multiplier + multiplier
+
+        # Go through each column and calculate the noise values for the height map
+        all_y = np.arange(self.height)
         for x in range(self.width):
             self.loading_bar_update()
-            for y in range(self.height):
-                # Use the plate's travel direction to inform how the smoothness calculation will be made
-                # The multiplier is an average of all the plates forwards, backwards, left, and right
-                # with the left and right sides scaled by the lateral scale
-                plate = plate_map[x][y]
-                dx, dy = self.plate_dir(plate)
-                multiplier = land_plates[plate]
-                for d in range(smooth_range):
-                    multiplier += land_plates[self.rn(plate_map, x, y, dx*d, dy*d)]
-                    multiplier += land_plates[self.rn(plate_map, x, y, -lateral_scale*dy*d, lateral_scale*dx*d)]
-                    multiplier += land_plates[self.rn(plate_map, x, y, -dx * d, -dy * d)]
-                    multiplier += land_plates[self.rn(plate_map, x, y, lateral_scale * dy * d, -lateral_scale * dx * d)]
+            column = np.full(self.height, x)
 
-                # This multiplier will be used to scale up the heightmap to the desired height / ocean height
-                multiplier /= smooth_range * 4 + 1
-                multiplier = (1-multiplier) * ocean_multiplier + multiplier
+            # Create a noise-based offset to the current coordinate
+            # This creates whispy, valley like structures and irregularities in the heightmap, adding variety
+            offset_r = 20 * offset_radius_noise.clamped_many(column, all_y, self.seed * 5)
+            offset_th = 2 * offset_angle_noise.clamped_many(column, all_y, self.seed * 5 + 1) + angle_bias
+            offset_x = offset_r * np.array([math.cos(th) for th in offset_th.tolist()])
+            offset_y = offset_r * np.array([math.sin(th) for th in offset_th.tolist()])
 
-                # Create a noise-based offset to the current coordinate
-                # This creates whispy, valley like structures and irregularities in the heightmap, adding variety
-                offset_r = 20*offset_radius_noise.clamped(x, y, self.seed * 5)
-                offset_th = 2*offset_angle_noise.clamped(x, y, self.seed * 5 + 1) + angle_bias
-                offset = (offset_r * math.cos(offset_th), offset_r * math.cos(offset_th))
-
-
-                # Add the height calculation to the height map for each point
-                height_map[x][y] += clamp(multiplier * int( (height - 1) * (noise.con(x + offset[0], y + offset[1], self.seed * 5) + 0.1)**1.5 ), 0, cfg.height_limit)
+            # Add the height calculation to the height map for each point
+            altitude = 0.5 * (1 + noise.clamped_many(column + offset_x, all_y + offset_y, self.seed * 5)) + 0.1
+            altitude = np.array([int((height - 1) * a**1.5) for a in altitude.tolist()])
+            height_map[x] = height_map[x] + np.clip(multiplier[x] * altitude, 0, cfg.height_limit)
         self.loading_bar(1)
 
     def plate_dir(self, plate):
-        """Quick, standardized method for finding randomized plate directions"""
-        random.seed(int(plate) * self.seed)
-        dx = math.cos(random.uniform(0, 2 * math.pi))
-        dy = math.sin(random.uniform(0, 2 * math.pi))
-        return dx, dy
+        """Quick, standardized method for finding randomized plate directions. Always returns a vector of length 1."""
+        # A separate generator is used so that looking up a direction doesn't reset everyone else's randomness
+        angle = random.Random(int(plate) * self.seed).uniform(0, 2 * math.pi)
+        return math.cos(angle), math.sin(angle)
+
+    def tiles_by_plate(self, plate_map):
+        """List every plate with the indices of its tiles on the flattened map (index = x * height + y)."""
+        plates = np.asarray(plate_map).ravel()
+        by_plate = np.argsort(plates, kind="stable")
+        starts = np.flatnonzero(np.diff(plates[by_plate])) + 1
+        return [(plates[tiles[0]], tiles) for tiles in np.split(by_plate, starts)]
+
+    def step_tiles(self, tiles, step_x, step_y):
+        """Move tile indices of the flattened map by a step, wrapping around the map."""
+        # Work out where each column and row ends up, then look up the tiles in those
+        to_x = self.nx(np.arange(self.width), step_x).astype(int) * self.height
+        to_y = self.ny(np.arange(self.height), step_y).astype(int)
+        tile_x, tile_y = np.divmod(tiles, self.height)
+        return to_x[tile_x] + to_y[tile_y]
 
     def tectonics(self, tectonic_map, plate_map, check_range=3, diverging_value=1, diverging_interior_value=2, divergence_threshold=0, converging_value=-1, converging_interior_value=-2, convergence_threshold=0):
         """Generates a plate boundary map highlighting where the plates converge and diverge.
@@ -569,57 +609,46 @@ class TerrainGenerator:
             converging_value (int, optional): The value that tags tiles for converging together.
             converging_interior_value(int, optional): The value that tags tiles that are inside a region of converging values.
             convergence_threshold(int, optional): The cosine of the angle for how close together the two angles have to be in order to be considered converging."""
-        random.seed(self.seed * 7)
+        self.loading_bar(0)
+        plates = np.asarray(plate_map).ravel()
+        forward_plate = plates.copy()
+        behind_plate = plates.copy()
 
-        # Go through each tile and identify its plate
-        # We will go forwards and backwards on the check range in the direction of movement
-        # of the plate to check for other plates than this tile's plate
+        # Go forwards and backwards from every tile along the direction its plate moves in to look for other plates
         # If we get a hit, we might have a candidate for a convergence or divergence
-        self.loading_bar_reset()
-        for x in range(self.width):
-            self.loading_bar_update()
-            for y in range(self.height):
-                # Set the process up: this plate's id and direction of movement, and vars for forward and behind plate
-                this_plate = plate_map[x][y]
-                dx, dy = self.plate_dir(this_plate)
-                forward_plate = this_plate
-                behind_plate = this_plate
+        # We start from far away to close so that we end up with the closest plate
+        groups = self.tiles_by_plate(plate_map)
+        for plate, tiles in groups:
+            dx, dy = self.plate_dir(plate)
+            for d in range(check_range, 0, -1):
+                for found, sign in ((forward_plate, 1), (behind_plate, -1)):
+                    reached = plates[self.step_tiles(tiles, sign * dx * d, sign * dy * d)]
+                    found[tiles] = np.where(reached != plate, reached, found[tiles])
+        self.loading_bar(0.5)
 
-                # Now find the proper plate in front of this plate and/or behind this plate
-                # We start from far away to close so that we end up with the closest tile
-                for d in range(check_range, -1, -1):
-                    plate_going_forward = self.rn(plate_map, x, y, dx*d, dy*d)
-                    if plate_going_forward != this_plate: forward_plate = plate_going_forward
+        # The dot product of two plates' directions is the cosine of the angle between their movements
+        plate_ids = np.array([plate for plate, _ in groups])
+        directions = np.array([self.plate_dir(plate) for plate in plate_ids])
+        here = directions[np.searchsorted(plate_ids, plates)]
+        forward_angle = (here * directions[np.searchsorted(plate_ids, forward_plate)]).sum(axis=1)
+        behind_angle = (here * directions[np.searchsorted(plate_ids, behind_plate)]).sum(axis=1)
 
-                    plate_going_backward = self.rn(plate_map, x, y, -dx * d, -dy * d)
-                    if plate_going_backward != this_plate: behind_plate = plate_going_backward
+        # Moving against the plate in front means converging; moving against the plate behind means diverging
+        shape = (self.width, self.height)
+        converging = ((forward_plate != plates) & (forward_angle < convergence_threshold)).reshape(shape)
+        diverging = ((behind_plate != plates) & (behind_angle < divergence_threshold)).reshape(shape)
+        tectonic_map[converging] = converging_value
+        tectonic_map[diverging] = diverging_value
 
-                # Do some quick linear algebra to compute the angle between their movement vectors
-                # If this aligns sufficiently with the forward vector, it is a converging value
-                if forward_plate != this_plate:
-                    nx, ny = self.plate_dir(forward_plate)
-                    ang = dx * nx + dy * ny
-
-                    # Plates moving together
-                    if ang < convergence_threshold: tectonic_map[x][y] = converging_value
-
-                # If this aligns sufficiently with the backward vector, it is a diverging value
-                if behind_plate != this_plate:
-                    nx, ny = self.plate_dir(behind_plate)
-                    ang = dx * nx + dy * ny
-
-                    # Plates moving apart
-                    if ang < divergence_threshold: tectonic_map[x][y] = diverging_value
-
-        # Finally, go through all the tiles and label the interior ones (Used for vertices in the mountain generation)
-        for x in range(self.width):
-            for y in range(self.height):
-                if tectonic_map[x][y] == converging_value and self.rx(tectonic_map, x, y, 1) == converging_value and self.rx(tectonic_map, x, y, -1) == converging_value and self.ry(tectonic_map, x, y, 1) == converging_value and self.ry(tectonic_map, x, y, -1) == converging_value:
-                    tectonic_map[x][y] = converging_interior_value
-                if tectonic_map[x][y] == diverging_value and self.rx(tectonic_map, x, y, 1) == diverging_value and self.rx(tectonic_map, x, y, -1) == diverging_value and self.ry(tectonic_map, x, y, 1) == diverging_value and self.ry(tectonic_map, x, y, -1) == diverging_value:
-                    tectonic_map[x][y] = diverging_interior_value
+        # Finally, label the interior tiles, which have the same value on all four sides
+        # (Used for vertices in the mountain generation)
+        original = np.array(tectonic_map)
+        same_around = np.ones(shape, dtype=bool)
+        for step, axis in ((1, 0), (-1, 0), (1, 1), (-1, 1)):
+            same_around &= np.roll(original, step, axis=axis) == original
+        tectonic_map[same_around & (original == converging_value)] = converging_interior_value
+        tectonic_map[same_around & (original == diverging_value)] = diverging_interior_value
         self.loading_bar(1)
-
 
     def apply_tectonic_effects(self, height_map, tectonic_map, min_height, max_height, mountain_generation_probability=1, valley_generation_probability=1):
         """A function that does all tectonic effect functions at once.
@@ -637,8 +666,8 @@ class TerrainGenerator:
         valley_ranges = self.identify_ranges(tectonic_map, 3, 1, 2, 3, 4, 5)
 
         # Then create the effects
-        self.generate_all_ranges(height_map, mountain_ranges, min_height, max_height, mountain_generation_probability)
-        self.generate_all_ranges(height_map, valley_ranges, min_height, max_height, valley_generation_probability, multiplier=-1, seed_offset=1)
+        self.generate_all_ranges(height_map, mountain_ranges, min_height, max_height, mountain_generation_probability, mean_amplitude=40)
+        self.generate_all_ranges(height_map, valley_ranges, min_height, max_height, valley_generation_probability, multiplier=-1, seed_offset=1, mean_amplitude=40)
 
     def identify_ranges(self, tectonic_map, min_range_length=3, undiscovered_region_value=-1, undiscovered_interior_value=-2, discovered_region_value=-3, discovered_interior_value=-4, vertex_value=-5):
         """A function that identifies the ranges of tectonic effects.
@@ -652,90 +681,76 @@ class TerrainGenerator:
             discovered_region_value (int, optional): The value to use as an discovered region.
             discovered_interior_value (int, optional): The value to use as an discovered interior.
             vertex_value (int, optional): The value to label the map when a proper vertex of the range is found."""
-        # Go through the tectonic map and identify all locations that have good starting points
-        # Then, identify the essential elements of the range, and return it as a nice list of range vertices
         activity_ranges = []
-        for x in range(self.width):
-            for y in range(self.height):
-                # Only start if we have a converging interior value; this will be the start of our range
-                if tectonic_map[x][y] == undiscovered_interior_value:
-                    current_chain = []
-                    tectonic_map[x][y] = discovered_interior_value
-                    q = [(x, y)]
-                    while q:
-                        qx, qy = q.pop(0)
+        starts = np.argwhere(np.asarray(tectonic_map) == undiscovered_interior_value).tolist()
+        region_values = {undiscovered_region_value, undiscovered_interior_value, discovered_region_value, discovered_interior_value, vertex_value}
+        # Single tiles are much faster to read and write in a plain list, so the labels are copied back at the end
+        tiles = np.asarray(tectonic_map).tolist()
 
-                        nx = self.nx(qx, 1)
-                        nnx = self.nx(qx, -1)
-                        ny = self.ny(qy, 1)
-                        nny = self.ny(qy, -1)
-                        for neighbor_x, neighbor_y in [(nnx, nny), (qx, nny), (nx, nny), (nnx, qy), (nx, qy), (nnx, ny), (qx, ny), (nx, ny)]:
-                            if tectonic_map[neighbor_x][neighbor_y] == undiscovered_region_value:
-                                tectonic_map[neighbor_x][neighbor_y] = discovered_region_value
-                                q.append((neighbor_x, neighbor_y))
-                            elif tectonic_map[neighbor_x][neighbor_y] == undiscovered_interior_value:
-                                tectonic_map[neighbor_x][neighbor_y] = discovered_interior_value
-                                q.append((neighbor_x, neighbor_y))
+        def distance_squared(a, b):
+            """The squared distance between two tiles when the world coordinates wrap around."""
+            bx, by = self.get_closest_alternate(a[0], a[1], b[0], b[1])
+            return (a[0] - bx) ** 2 + (a[1] - by) ** 2
 
-                        # Now process the tile
-                        # If its just part of the range, label it a region tile so we don't check it again
-                        # Otherwise, it could be a good vertex tile
-                        if tectonic_map[qx][qy] == discovered_interior_value:
-                            tectonic_map[qx][qy] = vertex_value
+        def is_connected(a, b):
+            """Check if the straight line between two tiles stays within the region.
+            We lerp between the two points and check where we land."""
+            bx, by = self.get_closest_alternate(a[0], a[1], b[0], b[1])
+            steps = math.ceil(math.hypot(a[0] - bx, a[1] - by) * 1.415)
+            for step in range(1, steps):
+                t = step / steps
+                if tiles[self.ix(bx * t + a[0] * (1 - t))][self.iy(by * t + a[1] * (1 - t))] not in region_values: return False
+            return True
 
-                            # If there is only two vertices so far, no need to complicate things further
-                            if len(current_chain) <= 1:
-                                current_chain.append((qx, qy))
-                                continue
+        # Go through all the locations that are good starting points and flood the region around each of them
+        # Then, identify the essential elements of its ranges, and return them as a nice list of range vertices
+        for start_x, start_y in starts:
+            # Only start if this interior tile hasn't become part of another region yet
+            if tiles[start_x][start_y] != undiscovered_interior_value: continue
+            tiles[start_x][start_y] = discovered_interior_value
+            q = deque([(start_x, start_y)])
+            # A region that branches or loops gets a separate chain for every branch
+            chains = []
+            while q:
+                tile = q.popleft()
+                x, y = tile
+                for dx, dy in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]:
+                    nx, ny = self.nx(x, dx), self.ny(y, dy)
+                    if tiles[nx][ny] == undiscovered_region_value:
+                        tiles[nx][ny] = discovered_region_value
+                        q.append((nx, ny))
+                    elif tiles[nx][ny] == undiscovered_interior_value:
+                        tiles[nx][ny] = discovered_interior_value
+                        q.append((nx, ny))
 
-                            # OTHERWISE, we need to make sure that a previous vertex isn't redundant
-                            # All the essential vertices only share a line inside the region with their previous vertex
-                            # If other previous vertices can also be connected by a line to this one without exiting the
-                            # region, then the previous vertex is redundant and must be pruned
-                            # This must happen both to the front and the back of the range chain
+                # Only interior tiles can be vertices; everything else is just part of the region
+                if tiles[x][y] != discovered_interior_value: continue
+                tiles[x][y] = vertex_value
 
-                            # Gather the front and back vertices, and find which one is closer
-                            front_x, front_y = self.get_closest_alternate(qx, qy, current_chain[0][0], current_chain[0][1])
-                            back_x, back_y = self.get_closest_alternate(qx, qy, current_chain[-1][0], current_chain[-1][1])
-                            dist_front = (qx - front_x) ** 2 + (qy - front_y) ** 2
-                            dist_back = (qx - back_x) ** 2 + (qy - back_y) ** 2
+                # Find the closest end of any chain that can be reached without leaving the region
+                # end is 0 for the front of the chain and -1 for the back
+                ends = [(distance_squared(tile, chain[end]), n, end) for n, chain in enumerate(chains) for end in (-1, 0)]
+                for _, n, end in sorted(ends):
+                    if is_connected(tile, chains[n][end]): break
+                else:
+                    # This tile can't be reached from any chain, so it is the start of a new branch
+                    chains.append([tile])
+                    continue
+                chain = chains[n]
 
-                            # This is to simplify code: which was closer, and what is two vertices in?
-                            is_closer_to_back = dist_front > dist_back
-                            two_vertices_in = 1 - 3 * is_closer_to_back
+                # All the essential vertices only share a line inside the region with their previous vertex
+                # If the vertex before the end also connects to this tile, then the end is redundant and gets replaced
+                # Otherwise, the end is essential and this tile is added after it
+                if len(chain) > 1 and is_connected(tile, chain[1 if end == 0 else -2]):
+                    tiles[chain[end][0]][chain[end][1]] = discovered_region_value
+                    chain[end] = tile
+                elif end == 0 and len(chain) > 1: chain.insert(0, tile)
+                else: chain.append(tile)
 
-                            # Get the vertex two indices in, and also find its distance so we can lerp optimally
-                            px, py = self.get_closest_alternate(qx, qy, current_chain[two_vertices_in][0], current_chain[two_vertices_in][1])
-                            dsqr2 = math.sqrt((qx - px) ** 2 + (qy - py) ** 2) * 1.413
-                            t = 1 / dsqr2
-                            new_vertex = False
+            # Once all this has been done for the region, add the chains that are long enough to our growing list
+            activity_ranges += [chain for chain in chains if len(chain) >= min_range_length]
 
-                            # To check if the line between this point and the vertex two indices in stays within the
-                            # mountain region, we lerp between the two points and check where we land
-                            while t < 1:
-                                tx = self.ix(px * t + qx * (1 - t))
-                                ty = self.iy(py * t + qy * (1 - t))
-                                t += 1 / dsqr2
-
-                                # If we land outside, that means that this new vertex is essential
-                                # Add it to the list and don't mess with any other vertex
-                                lerp_tile = tectonic_map[tx][ty]
-                                if lerp_tile != undiscovered_region_value and lerp_tile != undiscovered_interior_value and lerp_tile != discovered_region_value and lerp_tile != discovered_interior_value and lerp_tile != vertex_value:
-                                    if is_closer_to_back: current_chain.append((qx, qy))
-                                    else: current_chain.insert(0, (qx, qy))
-                                    new_vertex = True
-                                    break
-
-                            # If it ends up that the line with the previous vertex was also valid, then the previous
-                            # Vertex should just be replaced. Demote its statis and replace it
-                            if new_vertex: continue
-                            tectonic_map[current_chain[-is_closer_to_back][0]][current_chain[-is_closer_to_back][1]] = discovered_region_value
-                            current_chain[-is_closer_to_back] = (qx, qy)
-
-                    # Once all this has been done for the candidate range, if it is long enough, add it to our growing list
-                    if len(current_chain) < min_range_length: continue
-                    activity_ranges.append(current_chain)
-
+        tectonic_map[:] = tiles
         return activity_ranges
 
     def generate_all_ranges(self, map, range_list, min_height, max_height, generation_chance=1, multiplier=1, min_amplitude=15, max_amplitude=50, mean_amplitude=25, std_dev_amplitude=10, seed_offset=0):
@@ -762,80 +777,81 @@ class TerrainGenerator:
             self.loading_bar(n/total)
             n += 1
             # If this does not pass the generation chance, don't bother doing any computation for this range
-            if random.random() > generation_chance: continue
+            if random.random() >= generation_chance: continue
 
-            # Otherwise, go through the points and generate the curve of the range of points, one straight line at a time.
+            # Otherwise, generate the curve that runs through all the points of the range.
             # Determine a randomly determined amplitude for how tall and wide the range of effect will be
             amplitude = int(
                 clamp(random.normalvariate(mean_amplitude, std_dev_amplitude), min_amplitude, max_amplitude))
-            for i in range(1,len(points_of_interest)):
-                self.generate_straight_line_range(map, points_of_interest[i - 1], points_of_interest[i], min_height, max_height, multiplier, max_effect=amplitude, effect_noise=Simplex2D(0.05, 0.6 * amplitude, 4, 0.4, 2), magnitude_noise=Simplex2D(0.05, 0.7 * amplitude, 4, 0.4, 2), seed_offset=seed_offset + n*2)
+            self.generate_range(map, points_of_interest, min_height, max_height, multiplier, max_effect=amplitude, effect_noise=Simplex2D(0.05, 0.6 * amplitude, 4, 0.4, 2), magnitude_noise=Simplex2D(0.05, 0.7 * amplitude, 4, 0.4, 2), seed_offset=seed_offset + n*2)
         self.loading_bar(1)
 
-    def generate_straight_line_range(self, map, start, end, min_height, max_height, multiplier, max_effect=20, sea_erosion=0.8, effect_noise=Simplex2D(0.05, 10, 4, 0.4, 2), magnitude_noise=Simplex2D(0.05, 20, 4, 0.4, 2), seed_offset=0):
-        """Using a start point and an end point, generate a straight line range of tile incrementing effect. The increase/decrease is based on how far away points are from the line segment between the points, and is randomly modulated both in the distance calculation (effect_noise) and the magnitude of the effect (magnitude_noise).
+    def generate_range(self, map, points, min_height, max_height, multiplier, max_effect=20, sea_erosion=0.8, effect_noise=Simplex2D(0.05, 10, 4, 0.4, 2), magnitude_noise=Simplex2D(0.05, 20, 4, 0.4, 2), seed_offset=0):
+        """Raise or lower the map along the line that runs through a list of points. The increase/decrease is based on how far away tiles are from the closest part of the line, and is randomly modulated both in the distance calculation (effect_noise) and the magnitude of the effect (magnitude_noise). Every tile is changed at most once, so the corners of the line don't get extra height.
 
         Args:
             map (np.array): The map to apply the effects to.
-            start (int, int): The start point of the straight line range.
-            end (int, int): The end point of the straight line range.
+            points (list): The (x, y) points that the range runs through.
             min_height (int): The minimum height to allow the map to be become.
             max_height (int): The maximum height to allow the map to be become.
-            multiplier (int): The multiplier to apply the effects per range of points.
-            max_effect (double): The maximum distance away that will be affected.
+            multiplier (int): The multiplier to apply the effects (1 for mountains, -1 for valleys).
+            max_effect (double): The maximum distance away that will be affected, before the noise bends the shape.
             sea_erosion (double): The scaling that will be applied to sea tiles.
             effect_noise (Simplex2D): The noise that will be applied to the distance calculation. This makes the shape of the effect irregular and more natural-looking.
-            magnitude_noise (Simplex2D): The noise that will be applied to the magnitude of the change to the tiles. Bigger values produced from this noise will lead to the tiles being increased / decreased by more.
-            seed_offset (int): The seed offset to apply to the random seeding."""
-
-        random.seed(self.seed * 11 + seed_offset)
+            magnitude_noise (Simplex2D): The noise that will be applied to the magnitude of the change to the tiles. Its amplitude is the largest possible change in height.
+            seed_offset (int): Changes the noise, so that each range gets its own shape."""
         effect_noise.dim(self.width, self.height)
         magnitude_noise.dim(self.width, self.height)
-        true_end = self.get_closest_alternate(start[0], start[1], end[0], end[1])
+        noise_seed = self.seed * 11 + seed_offset
+        shape = (self.width, self.height)
 
-        # This function does something smart to save compute resources. Instead of going through every tile to add the
-        # effect of just one range of tiles between two points, we calculate and modify only the rectangle of tiles
-        # around the two points that will definitely be affected.
-        # In order to consistently identify all the points in this rectangle (which can be rotated) we calculate a rotated
-        # grid of points based on the rotation of the start-end line segment. (I am finding the unit vector, but scaling
-        # down by the sqrt(2) to ensure that every grid point is hit
-        # Also, since points are often double counted in this process, we keep two caches of previous lines hit so that
-        # we ignore tiles that have already been updated.
-        dy = true_end[1] - start[1]
-        dx = true_end[0] - start[0]
-        d = math.sqrt(dx*dx + dy*dy)
-        sq2d = math.sqrt(2) * d
-        sq2eff = int(math.sqrt(2) * max_effect)
-        dy /= sq2d
-        dx /= sq2d
-        last_cache = []
-        cache = []
-
-        # Strict effect is used in the magnitude calculation for how far the tile is away from the line segment
+        # Strict effect is used in the magnitude calculation for how far the tile is away from the line
         strict_effect = max_effect - effect_noise.amplitude
+        # The noise can move a tile this much closer to the line, so tiles further away than this are never affected
+        reach = strict_effect + math.sqrt(2) * effect_noise.amplitude
 
-        for l in range(-sq2eff, sq2eff + 1 + int(sq2d)):
-            last_cache = cache
-            cache = []
-            for w in range(-sq2eff, sq2eff + 1):
+        def nearby(middle, length, size):
+            """List the coordinates that can be reached from one segment along one axis, without wrapping them.
+            These are centered on the segment so that every tile is included once, in the spot closest to it."""
+            half = min(length / 2 + reach, (size - 1) / 2)
+            first = math.ceil(middle - half)
+            return np.arange(first, first + min(math.floor(middle + half) - first + 1, size))
 
-                # Find this rotated grid point in the rectangle, make sure that it wasn't part of one of the previous caches
-                x = self.ix(start[0] + l * dx - w * dy)
-                y = self.iy(start[1] + l * dy + w * dx)
-                if (x, y) in cache or (x,y) in last_cache: continue
-                cache.append((x, y))
+        # To save compute, only look at the tiles around each segment instead of at the entire map
+        segments = []
+        in_reach = np.zeros(shape, dtype=bool)
+        for start, end in zip(points, points[1:]):
+            end = self.get_closest_alternate(start[0], start[1], end[0], end[1])
+            xs = nearby((start[0] + end[0]) / 2, abs(end[0] - start[0]), self.width)
+            ys = nearby((start[1] + end[1]) / 2, abs(end[1] - start[1]), self.height)
+            xs, ys = [a.ravel() for a in np.meshgrid(xs, ys, indexing="ij")]
+            close = point_segment_distance_many(xs, ys, *start, *end) < reach
+            xs, ys = xs[close], ys[close]
+            tiles = (xs % self.width, ys % self.height)
+            in_reach[tiles] = True
+            segments.append((start, end, xs, ys, tiles))
 
-                # Use this point, plus some noise, to find how far away it is from the line segment
-                px = x + effect_noise(x, y, self.seed * 11)
-                py = y + effect_noise(x, y, self.seed * 11 + 1)
-                px_alt, py_alt = self.get_closest_alternate(start[0], start[1], px, py)
-                closeness_to_line = point_segment_distance(px_alt, py_alt, start[0], start[1], true_end[0], true_end[1])
+        # The noise is only calculated once per tile, even when several segments reach it
+        tile_x, tile_y = np.nonzero(in_reach)
+        offset_x, offset_y = np.zeros(shape), np.zeros(shape)
+        offset_x[in_reach] = effect_noise.many(tile_x, tile_y, noise_seed)
+        offset_y[in_reach] = effect_noise.many(tile_x, tile_y, noise_seed + 1)
 
-                # sea_erosion and the magnitude calculation are combined to find the overall effect
-                # This is combined with the multiplier and random height noise to modify this tile
-                erosion = ((map[x][y] < cfg.tides) * (sea_erosion - 1) + 1) * (max(strict_effect - closeness_to_line, 0) / strict_effect)**2
-                map[x][y] = clamp(map[x][y] + multiplier * erosion * magnitude_noise.con(x, y, self.seed * 11 + 2), min_height, max_height)
+        # Find how far away each tile, plus some noise, is from the closest segment
+        closeness_to_line = np.full(shape, np.inf)
+        for start, end, xs, ys, tiles in segments:
+            distance = point_segment_distance_many(xs + offset_x[tiles], ys + offset_y[tiles], *start, *end)
+            closeness_to_line[tiles] = np.minimum(closeness_to_line[tiles], distance)
 
+        # sea_erosion and the distance are combined to find the overall effect, and the noise decides how tall it is
+        affected = np.nonzero(closeness_to_line < strict_effect)
+        heights = map[affected]
+        erosion = np.where(heights < cfg.tides, sea_erosion, 1) * (1 - closeness_to_line[affected] / strict_effect)**2
+        # Keep the noise at its natural -1 to 1 size while offsetting it, and only then scale it up to the full magnitude
+        unscaled = np.clip(magnitude_noise.many(*affected, noise_seed + 2) / magnitude_noise.amplitude, -1, 1)
+        magnitude = magnitude_noise.amplitude * 0.5 * (1 + unscaled)
+        # Round instead of cutting off the decimals, otherwise valleys would be lowered more than mountains are raised
+        map[affected] = np.clip(np.rint(heights + multiplier * erosion * magnitude), min_height, max_height)
 
     def generate_rivers(self, height_map, wet_river_chance = 0.5, trials=5, granularity=0.05, min_source_offset=2, max_source_offset=5):
         """The beast *cry*"""

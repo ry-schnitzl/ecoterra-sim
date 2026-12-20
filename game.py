@@ -142,11 +142,11 @@ class ImperialGame:
         self.map.generator.continental(self.map.tile, plate_map, land_plates, 95)
 
         # Create the tectonic map, and add tectonic effects to the continental map
-        # tectonic_map = np.zeros([self.map.dim.x, self.map.dim.y], dtype=int)
-        # self.graphics.loading_bar_message = "Analyzing Tectonic Activity . . ."
-        # self.map.generator.tectonics(tectonic_map, plate_map)
-        # self.graphics.loading_bar_message = "Materializing Mountain Ranges . . ."
-        # self.map.generator.apply_tectonic_effects(self.map.tile, tectonic_map, 0, 95)
+        tectonic_map = np.zeros([self.map.dim.x, self.map.dim.y], dtype=int)
+        self.graphics.loading_bar_message = "Analyzing Tectonic Activity . . ."
+        self.map.generator.tectonics(tectonic_map, plate_map)
+        self.graphics.loading_bar_message = "Materializing Mountain Ranges . . ."
+        self.map.generator.apply_tectonic_effects(self.map.tile, tectonic_map, 0, 95)
         # self.map.tile = tectonic_map
 
         # Generate two waves of rivers
