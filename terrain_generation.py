@@ -853,6 +853,165 @@ class TerrainGenerator:
         # Round instead of cutting off the decimals, otherwise valleys would be lowered more than mountains are raised
         map[affected] = np.clip(np.rint(heights + multiplier * erosion * magnitude), min_height, max_height)
 
+    def generate_volcanoes(self, height_map, tectonic_map, min_height, max_height, converging_density=0.0007, diverging_density=0.0004, min_spacing=25, shape_noise=Simplex2D(0.05, 1, 4, 0.5, 2)):
+        """Generate volcanoes along the plate boundaries of a tectonic map.
+
+        Converging plates create tall, steep cones, and diverging plates create low, wide shield volcanoes.
+        Volcanoes are added on top of the terrain, so the ones that start in the sea can become islands.
+        The tectonic map isn't changed, and it can be used before or after apply_tectonic_effects.
+
+        Args:
+            height_map (np.array): The height map to add the volcanoes to.
+            tectonic_map (np.array): The tectonic map. Negative tiles are converging and positive tiles are diverging.
+            min_height (int): The minimum height allowed for any volcano tile.
+            max_height (int): The maximum height allowed for any volcano tile.
+            converging_density (float): How many volcanoes to create for each converging tile.
+            diverging_density (float): How many volcanoes to create for each diverging tile.
+            min_spacing (float): The minimum distance between the centers of two volcanoes.
+            shape_noise (Simplex2D): The noise that makes the outline of the volcanoes irregular.
+
+        Returns:
+            List of the volcanoes that were created, as (x, y, radius)."""
+        random.seed(self.seed * 14)
+        shape_noise.dim(self.width, self.height)
+        tectonic_map = np.asarray(tectonic_map)
+        self.loading_bar(0)
+
+        # Each type has its tiles, its density, its range of radii and heights, and how steep it gets towards the top
+        types = [(tectonic_map < 0, converging_density, (10, 18), (25, 45), 1.6),
+                 (tectonic_map > 0, diverging_density, (14, 24), (12, 22), 1.0)]
+
+        # Pick random boundary tiles, skipping the ones that are too close to another volcano
+        volcanoes = []
+        for boundary, density, radius_range, height_range, steepness in types:
+            candidates = np.argwhere(boundary).tolist()
+            random.shuffle(candidates)
+            remaining = round(len(candidates) * density)
+            for x, y in candidates:
+                if remaining <= 0: break
+                if any(self.get_distance(x, y, other[0], other[1]) < min_spacing for other in volcanoes): continue
+                volcanoes.append((x, y, random.uniform(*radius_range), random.uniform(*height_range), steepness))
+                remaining -= 1
+
+        for n, (x, y, radius, height, steepness) in enumerate(volcanoes):
+            self.loading_bar(n / len(volcanoes))
+
+            # Only look at the tiles that the volcano can reach, including how far the noise can stretch it
+            stretch = 0.25 * radius
+            reach = math.ceil(radius + 2 * math.sqrt(2) * stretch)
+            dx = np.arange(min(2 * reach + 1, self.width)) - min(reach, self.width // 2)
+            dy = np.arange(min(2 * reach + 1, self.height)) - min(reach, self.height // 2)
+            dx, dy = [a.ravel() for a in np.meshgrid(dx, dy, indexing="ij")]
+            tiles = ((x + dx) % self.width, (y + dy) % self.height)
+
+            # Use noise to bend the distance to the center. The bend at the center itself is taken out again,
+            # so that the crater stays on the boundary tile that was picked
+            center = np.flatnonzero((dx == 0) & (dy == 0))[0]
+            bend_x = stretch * shape_noise.clamped_many(*tiles, self.seed * 14 + 2 * n)
+            bend_y = stretch * shape_noise.clamped_many(*tiles, self.seed * 14 + 2 * n + 1)
+            distance = np.hypot(dx + bend_x - bend_x[center], dy + bend_y - bend_y[center]) / radius
+
+            # The slope rises towards the rim of the crater, and the crater sinks back down towards the center
+            rim = 0.2
+            rim_height = (1 - rim) ** steepness
+            in_crater = distance < rim
+            crater_depth = 0.3 * height
+            ground = height_map[tiles]
+
+            # Lower volcanoes that would be taller than the map allows, otherwise their tops would be cut off flat
+            height = min(height, max(max_height - ground[in_crater].max(), 0) / rim_height)
+            slope = height * np.clip(1 - distance, 0, 1) ** steepness
+            crater = height * rim_height - crater_depth * (1 - (distance / rim) ** 2)
+            change = np.where(in_crater, crater, slope)
+
+            affected = distance < 1
+            tiles = (tiles[0][affected], tiles[1][affected])
+            height_map[tiles] = np.clip(np.rint(ground[affected] + change[affected]), min_height, max_height)
+        self.loading_bar(1)
+        return [(x, y, radius) for x, y, radius, _, _ in volcanoes]
+
+    def generate_lava_flows(self, height_map, volcanoes, max_flows=4, flow_length=(15, 60), width_chance=0.5):
+        """Fill the craters of volcanoes with lava and let it flow down their sides. Lava tiles use the volcano biome.
+
+        Lava always spreads to the lowest tile it can reach, so it runs downhill, and if it gets stuck in a dip
+        it fills the dip until it spills over. A flow ends when it runs out of lava or reaches the sea or a river.
+        Volcanoes with a crater that is underwater don't create any lava.
+        Run this after river_candidate, because rivers would treat the lava as water that they can flow into.
+
+        Args:
+            height_map (np.array): The height map to add the lava to.
+            volcanoes (list): The (x, y, radius) of every volcano, as returned by generate_volcanoes.
+            max_flows (int): The most flows a volcano can have. Every volcano gets at least one.
+            flow_length (int, int): The shortest and longest that a flow can be, in tiles.
+            width_chance (float): The chance for lava to spread to each side at the top of a flow. Flows get thinner
+                further down."""
+        random.seed(self.seed * 15)
+        self.loading_bar(0)
+        directions = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]
+        lava = set()
+
+        def neighbors(tile):
+            return [(self.nx(tile[0], dx), self.ny(tile[1], dy)) for dx, dy in directions]
+
+        def is_land(tile):
+            return cfg.beach <= height_map[tile[0]][tile[1]] <= cfg.height_limit
+
+        for n, (x, y, radius) in enumerate(volcanoes):
+            self.loading_bar(n / len(volcanoes))
+            if not is_land((x, y)): continue
+
+            # Let the lava rise from the center of the crater until it is about to spill over the rim
+            # This happens when the next lowest tile is lower than the lava already is
+            crater = []
+            level = height_map[x][y]
+            heap = [(level, (x, y))]
+            found = {(x, y)}
+            while heap:
+                height, tile = heapq.heappop(heap)
+                if height < level or self.get_distance(x, y, *tile) > 0.35 * radius: break
+                level = height
+                crater.append(tile)
+                for neighbor in neighbors(tile):
+                    if neighbor not in found and is_land(neighbor):
+                        found.add(neighbor)
+                        heapq.heappush(heap, (height_map[neighbor[0]][neighbor[1]], neighbor))
+            lava.update(crater)
+
+            # The first flow starts where the rim is the lowest, and the others start anywhere along the rim
+            rim = sorted({tile for inside in crater for tile in neighbors(inside) if tile not in lava and is_land(tile)})
+            if not rim: continue
+            starts = [min(rim, key=lambda tile: height_map[tile[0]][tile[1]])]
+            starts += random.choices(rim, k=random.randint(1, max_flows) - 1)
+            for start in starts:
+                if start in lava: continue
+                length = random.randint(*flow_length)
+                flow = []
+                heap = [(height_map[start[0]][start[1]], 0, start)]
+                found = {start}
+                while heap and len(flow) < length:
+                    _, _, tile = heapq.heappop(heap)
+                    flow.append(tile)
+                    around = neighbors(tile)
+                    # The lava cools down as soon as it touches water
+                    if not all(is_land(neighbor) for neighbor in around): break
+                    for neighbor in around:
+                        if neighbor not in found and neighbor not in lava:
+                            found.add(neighbor)
+                            # Between tiles of the same height, continue from the newest part of the flow
+                            order = -len(flow) - 3 * random.random()
+                            heapq.heappush(heap, (height_map[neighbor[0]][neighbor[1]], order, neighbor))
+                lava.update(flow)
+
+                # Widen the flow, with less and less lava towards its end
+                for step, tile in enumerate(flow):
+                    for dx, dy in [(0, -1), (-1, 0), (1, 0), (0, 1)]:
+                        side = (self.nx(tile[0], dx), self.ny(tile[1], dy))
+                        if is_land(side) and random.random() < width_chance * (1 - step / len(flow)): lava.add(side)
+
+        # Move all the lava into the volcano biome at once, so that the heights above could be compared directly
+        for x, y in lava: height_map[x][y] += cfg.volcano
+        self.loading_bar(1)
+
     def generate_rivers(self, height_map, wet_river_chance = 0.5, trials=5, granularity=0.05, min_source_offset=2, max_source_offset=5):
         """The beast *cry*"""
         random.seed(self.seed * 12)

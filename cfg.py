@@ -26,6 +26,7 @@ tiaga = 10 * biome_slice
 tropics = 11 * biome_slice
 rainforest = 12 * biome_slice
 deciduous = 13 * biome_slice
+volcano = 14 * biome_slice
 
 
 biome_name = ["Generic", "River",
@@ -33,7 +34,8 @@ biome_name = ["Generic", "River",
               "Mediterranean", "Steppe", "Tundra",
               "Savannah", "Thornforest", "Tiaga",
               "Tropics", "Rainforest", "Deciduous",
-              "Ocean"]
+              "Volcano",
+              "Ocean"]  # Ocean has to stay last, because its biome number is -1
 
 def get_biome(tile):
     return (tile - beach) // biome_slice
@@ -127,4 +129,10 @@ biome_color_stages = [
                     [deciduous + mountains,         (51, 70, 53)],
                     [deciduous + snow_caps,         (148, 156, 166)],
                     [deciduous + height_limit,      (255, 255, 255)],
+                    [volcano + beach,               (18, 16, 16)],
+                    [volcano + lowlands - 1,        (24, 18, 17)],
+                    [volcano + lowlands,            (92, 24, 14)],
+                    [volcano + mountains,           (196, 32, 10)],
+                    [volcano + snow_caps,           (232, 60, 14)],
+                    [volcano + height_limit,        (255, 110, 30)],
                     ]

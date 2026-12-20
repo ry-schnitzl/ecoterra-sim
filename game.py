@@ -149,11 +149,17 @@ class ImperialGame:
         self.map.generator.apply_tectonic_effects(self.map.tile, tectonic_map, 0, 95)
         # self.map.tile = tectonic_map
 
+        # Add volcanoes along the plate boundaries
+        self.graphics.loading_bar_message = "Awakening Slumbering Volcanoes . . ."
+        volcanoes = self.map.generator.generate_volcanoes(self.map.tile, tectonic_map, 0, 95)
+
         # Generate two waves of rivers
         self.graphics.loading_bar_message = "Spawning River Systems . . ."
         self.map.generator.river_candidate(self.map.tile, min_flow=70, widen_flow=500)
-        # self.map.generator.generate_rivers(self.map.tile, wet_river_chance=1, trials=8)
-        # self.map.generator.generate_rivers(self.map.tile, wet_river_chance=0.5, trials=8, granularity=0.1)
+
+        # Lava comes after the rivers, because rivers would treat the lava as water that they can flow into
+        self.graphics.loading_bar_message = "Unleashing Lava . . ."
+        self.map.generator.generate_lava_flows(self.map.tile, volcanoes)
 
         # Generate the biome distribution
         self.graphics.loading_bar_message = "Populating the Biosphere . . ."
@@ -248,7 +254,7 @@ class ImperialGame:
         Each tile takes the average color of the square of tiles within blend_distance of it, where tiles of its own
         biome all count as the tile's own color. This keeps the terrain's detail sharp while its neighbors fade in.
         Sea tiles are blended separately, each taking the average color of the sea tiles around it, so land and sea
-        never mix. Beach and river tiles keep their colors and don't affect other tiles.
+        never mix. Beach, river and volcano tiles keep their colors and don't affect other tiles.
 
         blend_distance: how many tiles away the blending between land biomes reaches. 0 = no blending.
         sea_blend_distance: how many tiles away the blending between sea tiles reaches. 0 = no blending."""
@@ -273,7 +279,8 @@ class ImperialGame:
         biomes = get_biome(tiles)
         heights = (tiles - cfg.beach) % cfg.biome_slice + cfg.beach
         # Biome 0 is generic terrain and 1 is rivers; anything below the lowlands is beach or ocean
-        blendable = (biomes > 1) & (heights >= cfg.lowlands)
+        # Lava isn't blended either, because the flows are so thin that their color would be lost
+        blendable = (biomes > 1) & (biomes != cfg.volcano // cfg.biome_slice) & (heights >= cfg.lowlands)
         sea = tiles < cfg.beach
 
         # The fourth channel counts the tiles, so that one sum gives both the total color and the tile count
