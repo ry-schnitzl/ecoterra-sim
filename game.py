@@ -11,7 +11,7 @@ import random
 
 from pygame import Surface
 import cfg
-from cfg import is_different_biome, get_height
+from cfg import get_height
 from cfg import get_biome
 from cfg import get_biome
 
@@ -242,52 +242,67 @@ class ImperialGame:
 
         self.draw_mouse_info()
 
-    def create_region_cache_biome(self):
-        for region_x in range(math.ceil(self.map.dim.x / self.graphics.region_size)):
+    def create_region_cache_biome(self, blend_distance=5, sea_blend_distance=0):
+        """Create the cached region images for the biome view, blending colors where different biomes meet.
+
+        Each tile takes the average color of the square of tiles within blend_distance of it, where tiles of its own
+        biome all count as the tile's own color. This keeps the terrain's detail sharp while its neighbors fade in.
+        Sea tiles are blended separately, each taking the average color of the sea tiles around it, so land and sea
+        never mix. Beach and river tiles keep their colors and don't affect other tiles.
+
+        blend_distance: how many tiles away the blending between land biomes reaches. 0 = no blending.
+        sea_blend_distance: how many tiles away the blending between sea tiles reaches. 0 = no blending."""
+        tiles = np.asarray(self.map.tile)
+        w, h = tiles.shape
+        colors = np.array(self.graphics.color, dtype=np.int32)[tiles]
+
+        def window_sum(values, distance):
+            """Sum the square of tiles within distance of every tile, wrapping around the map.
+            Uses running totals, so a longer distance takes about the same time."""
+            for axis in (0, 1):
+                size = values.shape[axis]
+                # Reaching more than halfway around the map would count tiles twice
+                reach = min(distance, (size - 1) // 2)
+                wrapped = np.take(values, np.arange(-reach - 1, size + reach) % size, axis=axis)
+                totals = np.cumsum(wrapped, axis=axis, dtype=np.int32)
+                window = 2 * reach + 1
+                if axis == 0: values = totals[window:] - totals[:-window]
+                else: values = totals[:, window:] - totals[:, :-window]
+            return values
+
+        biomes = get_biome(tiles)
+        heights = (tiles - cfg.beach) % cfg.biome_slice + cfg.beach
+        # Biome 0 is generic terrain and 1 is rivers; anything below the lowlands is beach or ocean
+        blendable = (biomes > 1) & (heights >= cfg.lowlands)
+        sea = tiles < cfg.beach
+
+        # The fourth channel counts the tiles, so that one sum gives both the total color and the tile count
+        layers = np.concatenate((colors, np.ones((w, h, 1), dtype=np.int32)), axis=2)
+
+        if blend_distance > 0:
+            everything = window_sum(layers * blendable[:, :, None], blend_distance)
+            for biome in np.unique(biomes[blendable]):
+                here = blendable & (biomes == biome)
+                same = window_sum(layers * here[:, :, None], blend_distance)[here]
+                total = everything[here]
+                colors[here] = (colors[here] * same[:, 3:] + total[:, :3] - same[:, :3]) // total[:, 3:]
+
+        if sea_blend_distance > 0:
+            # The sea is all one biome, so it blends between its own depths instead
+            total = window_sum(layers * sea[:, :, None], sea_blend_distance)[sea]
+            colors[sea] = total[:, :3] // total[:, 3:]
+
+        # Cut the finished map into regions. Regions that hang over the edge of the map are filled in with black
+        size = self.graphics.region_size
+        columns, rows = math.ceil(w / size), math.ceil(h / size)
+        image = np.zeros((columns * size, rows * size, 3), dtype=np.uint8)
+        image[:w, :h] = colors
+        for region_x in range(columns):
             region_row = []
-            for region_y in range(math.ceil(self.map.dim.y / self.graphics.region_size)):
-                region_map = pygame.Surface((self.graphics.region_size, self.graphics.region_size))
-                for col in range(min(self.graphics.region_size, self.map.dim.x - self.graphics.region_size*region_x)):
-                    for row in range(min(self.graphics.region_size, self.map.dim.y - self.graphics.region_size*region_y)):
-                        x = self.graphics.region_size*region_x + col
-                        y = self.graphics.region_size*region_y + row
-
-                        north = self.ry((x, y), -1)
-                        east = self.rx((x, y), 1)
-                        south = self.ry((x, y), 1)
-                        west = self.rx((x, y), -1)
-
-                        here = self.map.tile[x][y]
-                        total = 0
-                        total_red = 0
-                        total_green = 0
-                        total_blue = 0
-                        if is_different_biome(here, north):
-                            total_red += self.graphics.color[north][0]
-                            total_green += self.graphics.color[north][1]
-                            total_blue += self.graphics.color[north][2]
-                            total += 1
-                        if is_different_biome(here, east):
-                            total_red += self.graphics.color[east][0]
-                            total_green += self.graphics.color[east][1]
-                            total_blue += self.graphics.color[east][2]
-                            total += 1
-                        if is_different_biome(here, south):
-                            total_red += self.graphics.color[south][0]
-                            total_green += self.graphics.color[south][1]
-                            total_blue += self.graphics.color[south][2]
-                            total += 1
-                        if is_different_biome(here, west):
-                            total_red += self.graphics.color[west][0]
-                            total_green += self.graphics.color[west][1]
-                            total_blue += self.graphics.color[west][2]
-                            total += 1
-                        total_red += (total + 1) * self.graphics.color[here][0]
-                        total_green += (total + 1) * self.graphics.color[here][1]
-                        total_blue += (total + 1) * self.graphics.color[here][2]
-                        total = 2*total + 1
-                        color = (total_red // total, total_green // total, total_blue // total)
-                        pygame.draw.rect(region_map, color,(col, row, 1, 1))
+            for region_y in range(rows):
+                region_map = pygame.Surface((size, size))
+                pygame.surfarray.blit_array(region_map, image[region_x * size:(region_x + 1) * size,
+                                                              region_y * size:(region_y + 1) * size])
                 region_row.append(region_map)
             self.graphics.region.append(region_row)
 
