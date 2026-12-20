@@ -15,7 +15,7 @@ from cfg import get_height
 from cfg import get_biome
 from cfg import get_biome
 
-from terrain_generation import TerrainGenerator
+from terrain_generation import TerrainGenerator, Simplex2D
 from terrain_generation import clamp as clamp
 
 class Point:
@@ -69,28 +69,9 @@ class ImperialGame:
         return int(x + self.map.dim.x) % self.map.dim.x
     def iy(self, y):
         return int(y + self.map.dim.y) % self.map.dim.y
-    def nx(self, x, incr):
-        return (x + incr + self.map.dim.x) % self.map.dim.x
-    def ny(self, y, incr):
-        return (y + incr + self.map.dim.y) % self.map.dim.y
 
     def r(self, pt):
         return self.map.tile[self.ix(pt[0])][self.iy(pt[1])]
-    def rn(self, pt, incr=(0,0)):
-        return self.map.tile[int(self.nx(pt[0], incr[0]))][int(self.ny(pt[1], incr[1]))]
-    def rx(self, pt, incr):
-        return self.map.tile[self.nx(pt[0], incr)][pt[1]]
-    def ry(self, pt, incr):
-        return self.map.tile[pt[0]][self.ny(pt[1], incr)]
-
-    def set(self, pt, val):
-        self.map.tile[self.ix(pt[0])][self.iy(pt[1])] = val
-    def setn(self, pt, incr, val):
-        self.map.tile[int(self.nx(pt[0], incr[0]))][int(self.ny(pt[1], incr[1]))] = val
-    def setx(self, pt, incr, val):
-        self.map.tile[self.nx(pt[0], incr)][pt[1]] = val
-    def sety(self, pt, incr, val):
-        self.map.tile[pt[0]][self.ny(pt[1], incr)] = val
 
     def __init__(self, width, height, fps, ups):
         self.mode = ModeData(ups)
@@ -106,35 +87,14 @@ class ImperialGame:
         self.clock = pygame.time.Clock()
         self.running = False
 
-    def generate(self):
-        self.map.generator.loading_bar = lambda completed: self.update_with_loading_bar(completed)
-
-        # Create the plate map first
-        volc_tile = -1
-        plate_map = np.zeros([self.map.dim.x, self.map.dim.y], dtype=int)
-        self.map.generator.lines(plate_map, 10, volc_tile)
-        plates = self.map.generator.plates(plate_map, volc_tile, 500)
-        land_plates = self.map.generator.random_land_plates(plates, 0.3)
-
-        # Generate the main continents
-        self.map.generator.continental(self.map.tile, plate_map, land_plates, 80, volc_tile)
-
-        # Create the tectonic map, and add tectonic effects to the continental map
-        tectonic_map = np.zeros([self.map.dim.x, self.map.dim.y], dtype=int)
-        self.map.generator.tectonics(tectonic_map, plate_map)
-        self.map.generator.apply_tectonic_effects(self.map.tile, tectonic_map, 0, 80)
-
-        self.map.is_generated = True
-
-    def generate_testing(self):
+    def generate_world(self):
         self.map.generator.loading_bar = lambda completed: self.update_with_loading_bar(completed)
 
         # Create the plate map first
         plate_map = np.zeros([self.map.dim.x, self.map.dim.y], dtype=int)
-        self.map.generator.lines(plate_map, 8)
+        self.map.generator.lines(plate_map, 8, granularity=10000, noise=Simplex2D(0.6, 2, 5, 0.18, 6))
         self.graphics.loading_bar_message = "Forging World Plates . . ."
         plates = self.map.generator.plates(plate_map, min_size=500)
-        #land_plates = self.map.generator.centralized_land_plates(plates, 0.2, centers=4, irregularity=0.5)
         land_plates = self.map.generator.random_land_plates(plates, 0.23)
 
         # Generate the main continents
@@ -179,10 +139,6 @@ class ImperialGame:
         self.map.dim = Point(width, height)
         self.map.tile = np.zeros([width, height], dtype=int)
         self.map.generator = TerrainGenerator(width, height, seed)
-
-    def set_view(self, view):
-        v = (view[0], view[1], (view[2] - view[0]) / self.screen.get_width(), (view[3] - view[1]) / self.screen.get_height())
-        self.sim.metric = v
 
     def use_color_scheme_terrain(self):
         self.set_color_stages([[0, (15, 35, 120)],    # Basal Ocean
@@ -396,9 +352,6 @@ class ImperialGame:
 
             pygame.display.update()
         pygame.quit()
-
-    def get_cell_from_pixel(self, p):
-        return Point(int(p[0]/self.sim.scale + self.sim.origin.x), int(p[1]/self.sim.scale + self.sim.origin.y))
 
     # Only get the window focus, no other events
     def get_window_focus(self):

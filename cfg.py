@@ -44,12 +44,6 @@ def get_height(tile):
     if tile < beach + biome_slice: return tile
     else: return (tile - beach) % biome_slice + beach
 
-def is_different_biome(tile_a, tile_b):
-    a = get_biome(tile_a)
-    b = get_biome(tile_b)
-    if a == -1 or a == 1 or b == -1 or b == 1: return False
-    return get_biome(tile_a) != get_biome(tile_b)
-
 biome_color_stages = [
                     [basal,                         (15, 35, 120)],
                     [shallows,                      (18, 46, 184)],

@@ -1,4 +1,3 @@
-import bisect
 import heapq
 import math
 import random
@@ -17,73 +16,14 @@ def clamp(value, low=-1, high=1):
     """Keeps the output restricted between `low` and `high`"""
     return max(low, min(high, value))
 
-def point_segment_distance(px, py, x1, y1, x2, y2):
-    """Find the distance between a point (px, py) and a line segment (x1, y1) to (x2, y2)"""
-    # Vector from segment start to end
-    dx = x2 - x1
-    dy = y2 - y1
-
-    if dx == 0 and dy == 0:
-        # Segment is actually a point
-        return math.hypot(px - x1, py - y1)
-
-    # Project point onto the line, parametrized as t (0 = start, 1 = end)
-    t = ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)
-
-    # Clamp t to [0, 1] so we stay within the segment
-    t = max(0, min(1, t))
-
-    # Closest point on the segment
-    closest_x = x1 + t * dx
-    closest_y = y1 + t * dy
-
-    return math.hypot(px - closest_x, py - closest_y)
-
 def point_segment_distance_many(px, py, x1, y1, x2, y2):
-    """Same as point_segment_distance, but for whole arrays of points at once."""
+    """Find the distances between a whole array of points (px, py) and a line segment (x1, y1) to (x2, y2)"""
     dx = x2 - x1
     dy = y2 - y1
     length_squared = dx * dx + dy * dy
     if length_squared == 0: return np.hypot(px - x1, py - y1)
     t = np.clip(((px - x1) * dx + (py - y1) * dy) / length_squared, 0, 1)
     return np.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
-
-def orientation(p, q, r):
-    """
-    Returns:
-     0 -> p, q, r are collinear
-     1 -> clockwise
-     2 -> counterclockwise
-    """
-    val = (q[1] - p[1]) * (r[0] - q[0]) - (q[0] - p[0]) * (r[1] - q[1])
-    if val == 0:
-        return 0
-    return 1 if val > 0 else 2
-
-def on_segment(p, q, r):
-    """Check if point q lies on segment pr, given they're collinear."""
-    return (min(p[0], r[0]) <= q[0] <= max(p[0], r[0]) and
-            min(p[1], r[1]) <= q[1] <= max(p[1], r[1]))
-
-def segments_intersect(p1, q1, p2, q2):
-    """Check if segment p1q1 intersects segment p2q2."""
-    o1 = orientation(p1, q1, p2)
-    o2 = orientation(p1, q1, q2)
-    o3 = orientation(p2, q2, p1)
-    o4 = orientation(p2, q2, q1)
-
-    # General case
-    if o1 != o2 and o3 != o4:
-        return True
-
-    # Special cases: collinear points lying on the segment
-    if o1 == 0 and on_segment(p1, p2, q1): return True
-    if o2 == 0 and on_segment(p1, q2, q1): return True
-    if o3 == 0 and on_segment(p2, p1, q2): return True
-    if o4 == 0 and on_segment(p2, q1, q2): return True
-
-    return False
-
 
 class Simplex2D:
     def __init__(self, scale=1.0, amplitude=1.0, octaves=1, persistence=0.5, lacunarity=2.0):
@@ -104,9 +44,6 @@ class Simplex2D:
                                   self.persistence, self.lacunarity, 1 / self.scale, 1 / self.scale,
                                   base=seed % 256)
     
-    def clamped(self, x, y, seed, low=-1, high=1):
-        return clamp(self(x, y, seed), low, high)
-    
     def many(self, xs, ys, seed):
         """Same as calling the noise, but for whole arrays of coordinates at once. Much faster than one by one."""
         values = map(snoise2, (xs / self.width / self.scale).tolist(), (ys / self.height / self.scale).tolist(),
@@ -115,15 +52,8 @@ class Simplex2D:
         return self.amplitude * np.fromiter(values, dtype=float, count=len(xs))
 
     def clamped_many(self, xs, ys, seed):
-        """Same as clamped, but for whole arrays of coordinates at once."""
+        """Same as many, but with the noise kept between -1 and 1."""
         return np.clip(self.many(xs, ys, seed), -1, 1)
-
-    def normed(self, x, y, seed):
-        return 0.5 * (1 + self.clamped(x, y, seed))
-    
-    def con(self, x, y, seed):
-        """Stands for Clamped, Offset, Normalized. Process this exact formula because it comes up a lot."""
-        return 0.5 * ( 1 + clamp(self.amplitude * snoise2(x/ self.width / self.scale, y / self.height / self.scale, self.octaves, self.persistence, self.lacunarity, 1 / self.scale, 1/ self.scale, base=seed % 256)))
 
 class TerrainGenerator:
     """All-purpose class for generating terrain maps.
@@ -165,38 +95,6 @@ class TerrainGenerator:
         """Increment this y-value and wrap it back into the world coordinate system."""
         return (y + incr + self.height) % self.height
 
-
-    # Functions that return the value that would be located at this wrapped coordinate
-    def r(self, a_map, x, y):
-        """Return the value on a_map that would be found at pt.
-        Automatically formats the point to the world coordinate system."""
-        return a_map[self.ix(x)][self.iy(y)]
-    def rn(self, a_map, x, y, incr_x, incr_y):
-        """Return the value on a_map that would be found at pt, incremented by another point, incr.
-        Automatically formats the point to the world coordinate system."""
-        return a_map[int(self.nx(x, incr_x))][int(self.ny(y, incr_y))]
-    def rx(self, a_map, x, y, incr):
-        """Return the value on a_map that would be found at pt, with its x-value incremented by incr.
-        Automatically formats the point to the world coordinate system."""
-        return a_map[self.nx(x, incr)][y]
-    def ry(self, a_map, x, y, incr):
-        """Return the value on a_map that would be found at pt, with its x-value incremented by incr.
-        Automatically formats the point to the world coordinate system."""
-        return a_map[x][self.ny(y, incr)]
-
-    # Functions that set the value at this wrapped coordinate
-    def set(self, a_map, x, y, val):
-        """Set the value at pt wrapped into the world coordinate system."""
-        a_map[self.ix(x)][self.iy(y)] = val
-    def setn(self, a_map, x, y, incr_x, incr_y, val):
-        """Set the value at pt, incremented by a pt, wrapped into the world coordinate system."""
-        a_map[int(self.nx(x, incr_x))][int(self.ny(y, incr_x))] = val
-    def setx(self, a_map, x, y, incr, val):
-        """Set the value at pt, with its x-value incremented, wrapped into the world coordinate system."""
-        a_map[self.nx(x, incr)][y] = val
-    def sety(self, a_map, x, y, incr, val):
-        """Set the value at pt, with its y-value incremented, wrapped into the world coordinate system."""
-        a_map[x][self.ny(y, incr)] = val
 
     def get_closest_alternate(self, target_x, target_y, input_x, input_y):
         """When world coordinates can wrap around, multiple wrappings are possible that can bring the coordinate
@@ -259,167 +157,130 @@ class TerrainGenerator:
             # The seed is based on the point with/without an added value to guarantee that the two noises are different
             noise_xseed = p[0] * self.height + p[1]
             noise_yseed = p[0] * self.height + p[1] + random.randint(1, 255)
-            prev_x = p[0] + self.width * noise(0, 0, noise_xseed)
-            prev_y = p[1] + self.height * noise(0, 0, noise_yseed)
 
             # Sample the noise at a number of points
-            for l in range(1, granularity + 1):
-                x = p[0] + self.width * noise(l, 0, noise_xseed)
-                y = p[1] + self.height * noise(l, 0, noise_yseed)
+            steps = np.arange(granularity + 1)
+            zeros = np.zeros(granularity + 1)
+            line_x = p[0] + self.width * noise.many(steps, zeros, noise_xseed)
+            line_y = p[1] + self.height * noise.many(steps, zeros, noise_yseed)
+            prev_x, x = line_x[:-1], line_x[1:]
+            prev_y, y = line_y[:-1], line_y[1:]
 
-                # Use lerping to guarantee that each sampled point is connected.
-                # The taxicab distance between each point calibrates the number of lerped points
-                dx = abs(x - prev_x)
-                dy = abs(y - prev_y)
-                dl = math.ceil(dx+dy+2)
-                for i in range(dl):
-                    ix = i/dl*prev_x + (1-i/dl)*x
-                    iy = i/dl*prev_y + (1-i/dl)*y
-                    plate_map[int(self.nx(ix, 0)), int(self.ny(iy, 0))] = line_value
-
-                # Keep track of the previous point to perform the lerp
-                prev_x = x
-                prev_y = y
-
-
+            # Use lerping to guarantee that each sampled point is connected to the previous one.
+            # The taxicab distance between each point calibrates the number of lerped points
+            lerps = np.ceil(np.abs(x - prev_x) + np.abs(y - prev_y) + 2).astype(int)
+            # Every lerped point needs the number of its segment and how far along that segment it is
+            segment = np.repeat(np.arange(granularity), lerps)
+            first_lerp = np.cumsum(lerps) - lerps
+            t = (np.arange(len(segment)) - first_lerp[segment]) / lerps[segment]
+            ix = t * prev_x[segment] + (1 - t) * x[segment]
+            iy = t * prev_y[segment] + (1 - t) * y[segment]
+            plate_map[self.nx(ix, 0).astype(int), self.ny(iy, 0).astype(int)] = line_value
 
     def plates(self, plate_map, empty_tile=0, edge_value=-1, temp_chosen_value=-2, min_size=0):
         """Transform a map with lines into a map with plates of same-numbered cells.
+        Every plate is a single connected region, and the plates are numbered from 1 without any gaps.
 
         Args:
             plate_map (int np.array): The map that has lines to be transformed into plates.
             empty_tile (int): The value to replace on the map as an empty tile.
             edge_value (int): The value that will be detected as the edge tile.
             temp_chosen_value (int): The value that will be used as a temporary chosen tile.
-            min_size (int): The minimum number of tiles in the plates.
+            min_size (int): The minimum number of tiles in the plates. Smaller plates merge with a plate they touch.
 
         Returns:
             An array with summarized plate information:
             [plate_id, num_of_tiles, (origin_coordinate)]"""
 
-        # Fill function designed to fill all instances of the replace_number in a region, and replace the edges of each plate
-        # Returns the number of tiles affected
-        def fill(f_x, f_y, fill_number, replace_number=empty_tile):
-            affected = 0
-            q = [(f_x, f_y)]
-            # Create a queue starting with the fill origin (f_x, f_y)
+        # Single tiles are much faster to read and write in a plain, flattened list (index = x * height + y),
+        # so the plates are made in this list and copied back to the map at the end
+        height = self.height
+        total = self.width * height
+        tiles = np.asarray(plate_map).ravel().tolist()
+
+        def neighbors(i):
+            """The E, W, S, N neighbors of a tile, wrapping around the map."""
+            y = i % height
+            return ((i + height) % total, (i - height) % total,
+                    i + 1 if y < height - 1 else i + 1 - height, i - 1 if y else i - 1 + height)
+
+        # Fill function designed to fill all the empty tiles in a region, and replace the edges of each plate
+        # Returns a list of the tiles affected
+        def fill(start, fill_number):
+            affected = []
+            # Create a queue starting with the fill origin
+            q = [start]
+            last_row = height - 1
+            last_column = total - height
             while q:
-                p_x, p_y = q.pop()
-                affected += 1
-                plate_map[p_x][p_y] = fill_number
+                i = q.pop()
+                affected.append(i)
+                tiles[i] = fill_number
 
                 # For each point in the queue, check the N,S,E,W tiles
-                # just set the tile if its an edge tile - add them to the queue if they match the fill_number
-                # using a temporary tile number (temp_chosen_tile) to prevent duplicate tiles entering the queue
-                tile = self.rx(plate_map, p_x, p_y, 1)
-                if tile == edge_value:
-                    affected += 1
-                    self.setx(plate_map, p_x, p_y, 1, fill_number)
-                if tile == replace_number:
-                    q.append((self.nx(p_x, 1), p_y))
-                    self.setx(plate_map, p_x, p_y, 1, temp_chosen_value)
-
-                tile = self.rx(plate_map, p_x, p_y, -1)
-                if tile == edge_value:
-                    affected += 1
-                    self.setx(plate_map, p_x, p_y, -1, fill_number)
-                if tile == replace_number:
-                    q.append((self.nx(p_x, -1), p_y))
-                    self.setx(plate_map, p_x, p_y, -1, temp_chosen_value)
-
-                tile = self.ry(plate_map, p_x, p_y, 1)
-                if tile == edge_value:
-                    affected += 1
-                    self.sety(plate_map, p_x, p_y, 1, fill_number)
-                if tile == replace_number:
-                    q.append((p_x, self.ny(p_y, 1)))
-                    self.sety(plate_map, p_x, p_y, 1, temp_chosen_value)
-
-                tile = self.ry(plate_map, p_x, p_y, -1)
-                if tile == edge_value:
-                    affected += 1
-                    self.sety(plate_map, p_x, p_y, -1, fill_number)
-                if tile == replace_number:
-                    q.append((p_x, self.ny(p_y, -1)))
-                    self.sety(plate_map, p_x, p_y, -1, temp_chosen_value)
+                # just set the tile if its an edge tile - add them to the queue if they are empty
+                # using a temporary tile number (temp_chosen_value) to prevent duplicate tiles entering the queue
+                # This runs for every tile on the map, so the neighbors are worked out here instead of in a function
+                y = i % height
+                for j in (i + height if i < last_column else i - last_column,
+                          i - height if i >= height else i + last_column,
+                          i + 1 if y < last_row else i - last_row,
+                          i - 1 if y else i + last_row):
+                    tile = tiles[j]
+                    if tile == empty_tile:
+                        q.append(j)
+                        tiles[j] = temp_chosen_value
+                    elif tile == edge_value:
+                        affected.append(j)
+                        tiles[j] = fill_number
             return affected
 
-
-        # Go through each x,y value. If it is not empty, start a fill process.
-        # Then, collect the plate information
-        plates = []
+        # Go through each tile. If it is empty, start a fill process.
+        # Then, collect the first tile and the list of all tiles of each plate
 
         # p is used for the tile id. Make it one more than the empty tile to prevent a circular fill process
+        origins = {}
+        members = {}
         p = empty_tile + 1
         self.loading_bar_reset()
         for x in range(self.width):
             self.loading_bar_update()
-            for y in range(self.height):
-                if plate_map[x][y] != empty_tile: continue
-                aff = fill(x,y,p)
-                plates += [[p, aff, (x,y)]]
+            for i in range(x * height, (x + 1) * height):
+                if tiles[i] != empty_tile: continue
+                origins[p] = (x, i % height)
+                members[p] = fill(i, p)
                 p += 1
 
-        # Go through each plate and merge any plates that are too small
-        removal = []
-        if p > 2:
-            for plate in plates:
-                if plate[1] < min_size:
+        # Where lines are thick, there are still edge tiles left that don't touch the inside of any plate
+        # Grow the plates into them one layer at a time, so that each of them joins a plate that it touches
+        edges = [i for i, tile in enumerate(tiles) if tile == edge_value]
+        while edges and members:
+            options = [[tiles[j] for j in neighbors(i) if tiles[j] != edge_value] for i in edges]
+            for i, plates_beside in zip(edges, options):
+                if plates_beside:
+                    tiles[i] = random.choice(plates_beside)
+                    members[tiles[i]].append(i)
+            edges = [i for i, plates_beside in zip(edges, options) if not plates_beside]
 
-                    removal.append(plate[0] - 1)
-                    x,y = plate[2]
+        # Merge any plates that are too small into one of the plates they touch
+        # Picking a random spot along the border makes plates that share a longer border more likely
+        for n in list(members):
+            if len(members[n]) >= min_size: continue
+            border = [tiles[j] for i in members[n] for j in neighbors(i) if tiles[j] != n]
+            # If nothing else touches this plate, then it already covers the whole map
+            if not border: break
+            target = random.choice(border)
+            for i in members[n]: tiles[i] = target
+            members[target] += members.pop(n)
 
-                    # In order to merge plates, go in a random direction and find a different plate to merge with
-                    dx,dy = 0, 0
-                    while not (dx or dy):
-                        dx = random.randint(-1,1)
-                        dy = random.randint(-1,1)
-                    n = plate[0]
-                    while n == plate[0] or n == edge_value:
-                        x += dx
-                        y += dy
-                        n = self.r(plate_map, x, y)
-
-                    # Once a suitable plate is found, fill the old plate in with the new id, and add the affected tiles
-                    aff = fill(plate[2][0], plate[2][1], self.r(plate_map, x, y), replace_number=plate[0])
-                    plates[self.r(plate_map, x, y) - 1][1] += aff
-
-        # Finally, go in reversed order (to make things simpler) and pop the replaced plates
-        for i in reversed(removal):
-            plates.pop(i)
-
-        # Now that there are empty spaces in the numbering of the plates,
-        # Go through and renumber both the plates and the map tiles so that they are consecutive
-        for i, plate in enumerate(plates):
-            n = plate[0]
-            if i+1 == n: continue
-            plates[i][0] = i+1
-            fill(plate[2][0], plate[2][1], i + 1, replace_number=n)
-
-        # To enforce this numbering, any tiles that do not have a number in the range (1, max_plate)
-        # will become any of their valid neighbors
-        # For edge tiles, this will be a NSEW tile
-        # For invalid numbers, this will be the last safe tile that was processed
-        max_plate = len(plates)
-        last_safe = 1
-        for x in range(self.width):
-            for y in range(self.height):
-
-                if plate_map[x][y] == edge_value:
-                    options = []
-                    tile = self.rx(plate_map, x, y, 1)
-                    if tile != edge_value: options.append(tile)
-                    tile = self.rx(plate_map, x, y, -1)
-                    if tile != edge_value: options.append(tile)
-                    tile = self.ry(plate_map, x, y, 1)
-                    if tile != edge_value: options.append(tile)
-                    tile = self.ry(plate_map, x, y, -1)
-                    if tile != edge_value: options.append(tile)
-                    if options: plate_map[x][y] = random.choice(options)
-                    else: plate_map[x][y] = 1
-
-                if plate_map[x][y] > max_plate: plate_map[x][y] = last_safe
-                else: last_safe = plate_map[x][y]
+        # Now that there are empty spaces in the numbering of the plates, renumber them so that they are consecutive
+        # If the map had no empty tiles to begin with, there are no plates and every tile gets the number 1
+        numbers = np.ones(total, dtype=int)
+        plates = []
+        for n, plate_tiles in members.items():
+            plates.append([len(plates) + 1, len(plate_tiles), origins[n]])
+            numbers[plate_tiles] = len(plates)
+        plate_map[:] = numbers.reshape(self.width, height)
 
         # Return the plate information so that future functions can use
         self.loading_bar(1)
@@ -450,70 +311,6 @@ class TerrainGenerator:
             land_plates[n + 1] = True
             land += plates[n][1]
             pl.remove(n)
-        return land_plates
-
-    def centralized_land_plates(self, plates, land_proportion, centers = 1, irregularity = 0, noise=Simplex2D(0.5, -1, 5, 0.4, 3), override_points=None):
-        """Using plate information, assign land plates based on how close they are to random points.
-
-        Args:
-            plates (list): A list of plate information.
-            land_proportion (float): The proportion of land tiles in the map
-            centers (int): The number of centers to randomly assign
-            irregularity (float): How irregular the assignment measures the distance of the point.
-                0: near circular <-> 1: random simplex distribution
-            noise (Simplex2D): The noise settings for the distance calculation
-                * note: amplitude is set based on irregularity
-            override_points (list): A list of points to use instead of randomly
-        """
-        random.seed(self.seed * 4)
-        noise.dim(self.width, self.height)
-
-        # Start with all plates as ocean plates
-        # Track the amount of land that is used, increment until we reach a target land amount based on the land_proportion
-        land_plates = [False] * (len(plates) + 2)
-        land = 0
-        target_land_amount = self.width * self.height * land_proportion
-
-        # Assign under-the-hood noise parameters
-        # noise amplitude is based off the approximation for the max_distance points can achieve on the torus
-        # this value is multiplied by the irregularity to find the max distance we would want the noise function to achieve without interfering with another point's distance calculation
-        noise.amplitude = (irregularity * math.sqrt(self.width ** 2 + self.height ** 2) * 0.7598 / math.sqrt(centers))**2
-        seed_offset = random.randint(0, 255)
-
-        # Create a list of the x and y values of the points to get the distance from
-        # Either provided or randomly assigned
-        point_x = []
-        point_y = []
-        if override_points:
-            for point in override_points:
-                point_x.append(point[0])
-                point_y.append(point[1])
-        else:
-            for c in range(centers):
-                point_x.append(random.randint(0,self.width))
-                point_y.append(random.randint(0,self.height))
-
-        # Get the closest distance on the torus
-        # Get the distance of each point, plus a noise value, and choose the smallest distance as the distance to sort the plates
-        def get_closest_torus_distance(p):
-            min_distance = math.inf
-            for c in range(centers):
-                px, py = self.get_closest_alternate(point_x[c], point_y[c], p[0], p[1])
-                distance = (point_x[c] - px) ** 2 + (point_y[c] - py) ** 2 + noise(p[0], p[1], self.seed + seed_offset)
-                if distance < min_distance: min_distance = distance
-            return min_distance
-        plates.sort(key= lambda plate: get_closest_torus_distance(plate[2]))
-
-        # After all plates are sorted, keep choosing the plates that are the closest until either
-        # we have run out of plates or we have reached the target land amount
-        i = 0
-        pl = len(plates)
-        while i < pl and land < target_land_amount:
-            plate_id, size, pt = plates[i]
-            land_plates[plate_id] = True
-            land += size
-            i += 1
-
         return land_plates
 
     # Size 400: scale=0.25, lines=10, alt_lacun=3, ang_lacun=1
@@ -1012,192 +809,6 @@ class TerrainGenerator:
         for x, y in lava: height_map[x][y] += cfg.volcano
         self.loading_bar(1)
 
-    def generate_rivers(self, height_map, wet_river_chance = 0.5, trials=5, granularity=0.05, min_source_offset=2, max_source_offset=5):
-        """The beast *cry*"""
-        random.seed(self.seed * 12)
-        max_search_depth = -cfg.deciduous
-        river_bezier_spread = 12**2
-
-        def height(tile):
-            return (tile - cfg.beach) % cfg.biome_slice
-
-        self.loading_bar(0)
-
-        peaks = []
-        for sector_x in range(int(self.width * granularity)):
-            self.loading_bar(0.5 * sector_x / self.width / granularity)
-            for sector_y in range(int(self.height * granularity)):
-                x = int(sector_x / granularity)
-                y = int(sector_y / granularity)
-                if height_map[x][y] < cfg.lowlands: continue
-                river_map = np.zeros([self.width, self.height], dtype=int)
-                p = (x,y)
-                highest = (x, y, height_map[x][y])
-                q = [(x, y, highest[2])]
-                river_map[x][y] = max_search_depth
-                while q:
-                    qx, qy, qh = q.pop(0)
-                    if river_map[qx][qy] >= -1: continue
-                    for dx, dy in [(-1, -1), (0, -1), (1, -1), (-1, 0), (0, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]:
-                        nx = self.nx(qx, dx)
-                        ny = self.ny(qy, dy)
-                        if river_map[nx][ny] == 0 and height_map[nx][ny] >= qh:
-                            bisect.insort(q, (nx, ny, height_map[nx][ny]), key=lambda p: -p[2])
-                            river_map[nx][ny] = river_map[qx][qy] + 1 * (height_map[nx][ny] != qh)
-                            if height_map[nx][ny] > highest[2]:
-                                highest = (nx, ny, height_map[nx][ny])
-
-                if highest not in peaks: peaks.append(highest)
-
-        self.loading_bar(0.5)
-
-        river_paths = []
-        peaks_processed = 0
-        total_peaks = len(peaks)
-        for peak in peaks:
-            self.loading_bar(0.5 * (1 + peaks_processed / total_peaks))
-            peaks_processed += 1
-
-            x, y, h = peak
-            for trial in range(random.randint(0, trials)):
-                wet_river = random.random() < wet_river_chance
-                river_map = np.zeros([self.width, self.height], dtype=int)
-                source_offset = random.uniform(min_source_offset, max_source_offset)
-                theta = random.uniform(0, 2 * math.pi)
-                x = self.ix(x + source_offset * math.cos(theta))
-                y = self.iy(y + source_offset * math.sin(theta))
-                if height_map[x][y] < cfg.plains: continue
-
-                source = (x, y)
-                mouth_canidates = []
-                join_canidates = []
-
-                q = [(x, y, height_map[x][y])]
-                river_map[x][y] = max_search_depth
-                while q:
-                    qx, qy, qh = q.pop(0)
-                    if river_map[qx][qy] >= -1: continue
-                    for dx, dy in [(-1, -1), (0, -1), (1, -1), (-1, 0), (0, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]:
-                        nx = self.nx(qx, dx)
-                        ny = self.ny(qy, dy)
-                        if river_map[nx][ny] == 0 and height_map[nx][ny] >= cfg.height_limit:
-                            river_map[nx][ny] = river_map[qx][qy] + 1
-                            nnx, nny = self.get_closest_alternate(x, y, nx, ny)
-                            join_canidates.append((nx, ny, (x - nnx)**2 + (y - nny)**2))
-                        elif river_map[nx][ny] == 0 and cfg.tides < height_map[nx][ny] <= qh:
-                            bisect.insort(q, (nx, ny, height_map[nx][ny]), key=lambda p: -p[2])
-                            river_map[nx][ny] = river_map[qx][qy] + 1
-                            if height(height_map[nx][ny]) == height_map[qx][qy]: river_map[nx][ny] = river_map[qx][qy] + 1
-                            if height_map[nx][ny] < cfg.beach: mouth_canidates.append((nx, ny))
-                if len(mouth_canidates) < 1: continue
-
-                joined_river = False
-                if len(join_canidates) < 1 or True:
-                    mouth_canidates.sort(key=lambda p: self.get_distance(x, y, p[0], p[1]))
-                    sx, sy = mouth_canidates[-1]
-                else:
-                    join_canidates.sort(key=lambda p: p[2])
-                    sx, sy, sd = join_canidates[0]
-                    joined_river = True
-                px, py = sx, sy
-                river_path = [(sx, sy)]
-                while river_map[px][py] > max_search_depth:
-                    h = river_map[px][py]
-                    next_options = []
-                    for nx in [self.nx(px,-1), px, self.nx(px,1)]:
-                        for ny in [self.ny(py,-1), py, self.ny(py,1)]:
-                            if river_map[nx][ny] < h:
-                                next_options.append((nx, ny))
-                    if len(next_options) <= 0: break
-                    px, py = random.choice(next_options)
-                    river_path.append((px, py))
-
-                # Post processing for the chosen path
-                river_path.append(source)
-                n = 1
-                while n < len(river_path) - 2:
-                    x, y = river_path[-n]
-                    nx, ny = river_path[-n - 1]
-                    nx, ny = self.get_closest_alternate(x, y, nx, ny)
-                    nnx, nny = river_path[-n - 2]
-                    nnx, nny = self.get_closest_alternate(x, y, nnx, nny)
-
-                    if (x - nx) ** 2 + (y - ny) ** 2 < river_bezier_spread:
-                        river_path.pop(-n - 1)
-                    elif (x - nnx) ** 2 + (y - nny) ** 2 < river_bezier_spread:
-                        river_path.pop(-n - 2)
-                    else: n += 1
-
-                while len(river_path) > 2 and height_map[river_path[1][0]][river_path[1][1]] < cfg.tides:
-                    river_path.pop(0)
-
-                # if self.get_distance(river_path[0][0], river_path[0][1], river_path[-1][0], river_path[-1][1]) < 4: continue
-
-                n = 1
-                while n < len(river_path):
-                    x, y = river_path[n]
-                    nx, ny = river_path[n - 1]
-                    nx, ny = self.get_closest_alternate(x, y, nx, ny)
-
-                    dx = (nx - x)/2
-                    dy = (ny - y)/2
-                    perp_dx = -dy
-                    perp_dy = dx
-
-                    ang = random.uniform(-math.pi/4, math.pi/4) + random.uniform(-math.pi/4, math.pi/4)
-
-                    dx = dx * math.cos(ang) + perp_dx * math.sin(ang)
-                    dy = dy * math.cos(ang) + perp_dy * math.sin(ang)
-
-                    bez = (int(self.nx(x, dx)), int(self.ny(y, dy)))
-                    opp_bez = (int(self.nx(x, -dx)), int(self.ny(y, -dy)))
-
-                    river_path.insert(n + 1, opp_bez)
-                    river_path.insert(n, bez)
-                    n += 3
-                river_path.insert(0, (river_path[0][0], river_path[0][1]))
-
-                river_paths.append(river_path)
-
-                i = joined_river
-                merged_with_river = False
-                while i < len(river_path) - 3 and not merged_with_river:
-                    p0_x, p0_y = river_path[i]
-                    #if height(height_map[p0_x][p0_y]) < n_beach - 1: break
-                    p1_x, p1_y = self.get_closest_alternate(p0_x, p0_y, river_path[i + 1][0], river_path[i + 1][1])
-                    p2_x, p2_y = self.get_closest_alternate(p0_x, p0_y, river_path[i + 2][0], river_path[i + 2][1])
-                    p3_x, p3_y = self.get_closest_alternate(p0_x, p0_y, river_path[i + 3][0], river_path[i + 3][1])
-
-                    t = 0
-                    last = None
-                    while t <= 1:
-                        bx = int(self.nx(p0_x * (1 - t) * (1 - t) * (1 - t),
-                                         3 * p1_x * t * (1 - t) * (1 - t) + 3 * p2_x * t * t * (
-                                                     1 - t) + p3_x * t * t * t))
-                        by = int(self.ny(p0_y * (1 - t) * (1 - t) * (1 - t),
-                                         3 * p1_y * t * (1 - t) * (1 - t) + 3 * p2_y * t * t * (
-                                                     1 - t) + p3_y * t * t * t))
-                        if last == (bx, by):
-                            t += 0.05
-                            continue
-                        last = (bx, by)
-
-
-
-                        for nx in [self.nx(bx, -1), bx, self.nx(bx, 1)]:
-                            for ny in [self.ny(by, -1), by, self.ny(by, 1)]:
-                                if cfg.beach - 2 <= height_map[nx][ny] <= cfg.height_limit and height_map[bx][by] < cfg.mountains:
-                                    height_map[nx][ny] = max(height_map[nx][ny] - random.randint(0, 2), cfg.beach - 2)
-
-                        if cfg.beach - 2 <= height_map[bx][by] <= cfg.height_limit: height_map[bx][by] -= random.randint(1, 2)
-                        if height_map[bx][by] > cfg.height_limit:
-                            merged_with_river = True
-                            break
-                        if wet_river and cfg.beach < height_map[bx][by] <= cfg.height_limit:
-                            height_map[bx][by] = max(height_map[bx][by] + cfg.biome_slice, cfg.height_limit + 1)
-                        t += 0.05
-                    i += 3
-
     def river_candidate(self, height_map, min_flow=150, widen_flow=1500, wet_river_chance=1.0, erosion=1.0,
                         max_erosion=4, bank_erosion=1, edge_roughness=0.6, meander=6.0, meander_noise=Simplex2D(0.05, 1, 3, 0.5, 2)):
         """Generate rivers on a height map that has not had biomes added yet.
@@ -1346,328 +957,6 @@ class TerrainGenerator:
         height_map[:] = new_heights
         self.loading_bar(1)
 
-    def testing(self, height_map, n, min_source_offset=1, max_source_offset=3, step_size=5, mountain_step_size=4, mountain_river_tolerance=1, max_attempts=10, min_separation=8):
-
-        # Go through n by n squares on the map and find their highest point
-        dim_x = self.width // n
-        dim_y = self.height // n
-        extrema = np.zeros((dim_x, dim_y, 3), dtype=int)
-        for x in range(dim_x):
-            for y in range(dim_y):
-                highest = (x * n, y * n, height_map[x * n][y * n])
-
-                for dx in range(n):
-                    for dy in range(n):
-                        if height_map[x*n + dx][y*n + dy] > highest[2]:
-                            highest = (x*n + dx, y * n + dy, height_map[x*n + dx][y*n + dy])
-
-                extrema[x][y][0] = highest[0]
-                extrema[x][y][1] = highest[1]
-                extrema[x][y][2] = highest[2]
-
-        # Now find the peaks that are higher than all their neighbors, and save those
-        maxima = []
-        for x in range(dim_x):
-            for y in range(dim_y):
-                px, py, p_height = extrema[x][y]
-
-                viable = True
-                for dx, dy in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]:
-                    nx = (x + dx + dim_x) % dim_x
-                    ny = (y + dy + dim_y) % dim_y
-
-                    if extrema[nx][ny][2] > p_height:
-                        viable = False
-                        break
-
-                if viable:
-                    bisect.insort(maxima, (px, py, p_height), key=lambda p: -p[2])
-
-        # Rivers: If above h > mountains -> flows downward
-        # any height lower and it can meander (go against the height map)
-        # Cant touch beach either - unless it is going out into the ocean
-
-        # Plan: generate random vectors of a fixed length
-        # if starting on a mountain, use vectors that follow the gradient & don't go back up (lerp test)
-        # if lower down, reject any vectors that fail conditions:
-        # - no intersecting previous segments (cross product), no touching beach (value test), no going into mountains (lerp test)
-
-        rivers = []
-        for x, y, h in maxima[:1]:
-            if h > cfg.plains:
-                # for trial in range(random.randint(0, trials)):
-                for trial in range(1):
-                    # wet_river = random.random() < wet_river_chance
-                    source_offset = random.uniform(min_source_offset, max_source_offset)
-                    theta = random.uniform(0, 2 * math.pi)
-                    source_x = self.ix(x + source_offset * math.cos(theta))
-                    source_y = self.iy(y + source_offset * math.sin(theta))
-                    source_h = height_map[source_x][source_y]
-
-                    next_x = source_x
-                    next_y = source_y
-                    next_h = source_h
-                    if source_h < cfg.plains: continue
-                    valid = True
-                    attempts = 0
-                    river_trail = [(source_x, source_y)]
-                    while valid:
-                        # if we reached the ocean, end the search
-                        if source_h <= cfg.beach: break
-                        # If we are below the mountains, go in a random direction
-                        if source_h < cfg.mountains:
-                            attempts += 1
-
-                            # Go in a random direction
-                            theta = random.uniform(0, 2 * math.pi)
-                            next_x = source_x + step_size * math.cos(theta)
-                            next_y = source_y + step_size * math.sin(theta)
-                            next_h = self.r(height_map, next_x, next_y)
-
-                            # Now, we need to check that this meets the conditions
-                            # Condition #1: can't intersect with the previous path
-                            if attempts > max_attempts:
-                                valid = False
-                                break
-
-                            if len(river_trail) > 2:
-                                r = river_trail[-1]
-                                intersecting = False
-                                for i in range(len(river_trail) - 2):
-                                    p = river_trail[i]
-                                    q = river_trail[i + 1]
-                                    if segments_intersect(p, q, r, (next_x, next_y)) or (q[0] - next_x)**2 + (q[1] - next_y)**2 < min_separation**2:
-                                        intersecting = True
-                                        break
-                                if intersecting: continue
-
-                            # Condition #3: trail doesnt go back up the mountain
-                            if next_h >= cfg.mountains: continue
-
-                            # If it gets here, we've passed!
-                            # Tho, if its in the ocean, terminate the cycle
-                            attempts = 0
-                            if next_h < cfg.tides: valid = False
-
-                        # If we are in the mountains, follow the gradient
-                        else:
-                            # Find the gradient
-                            fx, fy = 0.01, 0.01
-                            for dx, dy in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]:
-                                if dx != 0: fx += (self.r(height_map, source_x + dx, source_y + dy) - source_h) / dx
-                                if dy != 0: fy += (self.r(height_map, source_x + dx, source_y + dy) - source_h) / dy
-
-                            mag = math.sqrt(fx * fx + fy * fy)
-                            fx /= mag
-                            fy /= mag
-
-                            # Lerp to the next point based on the gradient
-                            # stop when either we have gone the full step size or we reach a tile higher than before
-                            # Or also stop if we are below the shallows
-                            target_x = source_x - fx * mountain_step_size
-                            target_y = source_y - fy * mountain_step_size
-                            t_step = 0.70710678 / mountain_step_size
-                            t = t_step
-                            while t <= 1:
-                                lerp_x = source_x * (1 - t) + target_x * t
-                                lerp_y = source_y * (1 - t) + target_y * t
-                                lerp_h = self.r(height_map, lerp_x, lerp_y)
-                                if lerp_h - mountain_river_tolerance > next_h or lerp_h < cfg.tides:
-                                    break
-                                next_x = lerp_x
-                                next_y = lerp_y
-                                next_h = lerp_h
-                                t += t_step
-
-                            for r_x, r_y in river_trail:
-                                valid = valid and not (int(r_x) == int(next_x) and int(r_y) == int(next_y))
-
-                            if not valid: break
-
-                        river_trail.append((next_x, next_y))
-                        source_x = next_x
-                        source_y = next_y
-                        source_h = next_h
-
-                    n = 1
-                    while n < len(river_trail):
-                        x, y = river_trail[n]
-                        nx, ny = river_trail[n - 1]
-                        nx, ny = self.get_closest_alternate(x, y, nx, ny)
-
-                        dx = (nx - x) / 2
-                        dy = (ny - y) / 2
-                        perp_dx = -dy
-                        perp_dy = dx
-
-                        ang = random.uniform(-math.pi / 4, math.pi / 4) + random.uniform(-math.pi / 4, math.pi / 4)
-
-                        dx = dx * math.cos(ang) + perp_dx * math.sin(ang)
-                        dy = dy * math.cos(ang) + perp_dy * math.sin(ang)
-
-                        bez = (int(self.nx(x, dx)), int(self.ny(y, dy)))
-                        opp_bez = (int(self.nx(x, -dx)), int(self.ny(y, -dy)))
-
-                        river_trail.insert(n + 1, opp_bez)
-                        river_trail.insert(n, bez)
-                        n += 3
-                    river_trail.insert(0, (river_trail[0][0], river_trail[0][1]))
-
-                    rivers.append(river_trail)
-
-                    i = 0
-                    merged_with_river = False
-                    while i < len(river_trail) - 3 and not merged_with_river:
-                        p0_x, p0_y = river_trail[i]
-                        # if height(height_map[p0_x][p0_y]) < n_beach - 1: break
-                        p1_x, p1_y = self.get_closest_alternate(p0_x, p0_y, river_trail[i + 1][0], river_trail[i + 1][1])
-                        p2_x, p2_y = self.get_closest_alternate(p0_x, p0_y, river_trail[i + 2][0], river_trail[i + 2][1])
-                        p3_x, p3_y = self.get_closest_alternate(p0_x, p0_y, river_trail[i + 3][0], river_trail[i + 3][1])
-
-                        t = 0
-                        last = None
-                        while t <= 1:
-                            bx = int(self.nx(p0_x * (1 - t) * (1 - t) * (1 - t),
-                                             3 * p1_x * t * (1 - t) * (1 - t) + 3 * p2_x * t * t * (
-                                                     1 - t) + p3_x * t * t * t))
-                            by = int(self.ny(p0_y * (1 - t) * (1 - t) * (1 - t),
-                                             3 * p1_y * t * (1 - t) * (1 - t) + 3 * p2_y * t * t * (
-                                                     1 - t) + p3_y * t * t * t))
-                            if last == (bx, by):
-                                t += 0.05
-                                continue
-                            last = (bx, by)
-
-                            for nx in [self.nx(bx, -1), bx, self.nx(bx, 1)]:
-                                for ny in [self.ny(by, -1), by, self.ny(by, 1)]:
-                                    if cfg.beach - 2 <= height_map[nx][ny] <= cfg.height_limit and height_map[bx][
-                                        by] < cfg.mountains:
-                                        height_map[nx][ny] = max(height_map[nx][ny] - random.randint(0, 2),
-                                                                 cfg.beach - 2)
-
-                            if cfg.beach - 2 <= height_map[bx][by] <= cfg.height_limit: height_map[bx][
-                                by] -= random.randint(1, 2)
-                            if height_map[bx][by] > cfg.height_limit:
-                                merged_with_river = True
-                                break
-                            if cfg.beach < height_map[bx][by] <= cfg.height_limit:
-                                height_map[bx][by] = max(height_map[bx][by] + cfg.biome_slice, cfg.height_limit + 1)
-                            t += 0.05
-                        i += 3
-
-
-
-
-        # for river in rivers:
-        #     for x, y in river:
-        #         print(x, y)
-        #         h = self.r(height_map, x, y)
-        #         self.set(height_map, x, y, h + 2 * cfg.biome_slice)
-
-    def lakes(self, height_map, n, lake_generation_chance=0.5, min_lake_size=10, wet_river_chance=1, trials=1,
-                    min_source_offset=2, max_source_offset=5, step_size=5, mountain_step_size=10, max_attempts=5):
-
-        # Go through n by n squares on the map and find their lowest point
-        dim_x = self.width // n
-        dim_y = self.height // n
-        extrema = np.zeros((dim_x, dim_y, 3), dtype=int)
-        for x in range(dim_x):
-            for y in range(dim_y):
-                lowest = (x * n, y * n, height_map[x * n][y * n])
-
-                for dx in range(n):
-                    for dy in range(n):
-                        if height_map[x * n + dx][y * n + dy] < lowest[2]:
-                            lowest = (x * n + dx, y * n + dy, height_map[x * n + dx][y * n + dy])
-
-                extrema[x][y][0] = lowest[0]
-                extrema[x][y][1] = lowest[1]
-                extrema[x][y][2] = lowest[2]
-
-        # Now find the valleys that are lower than all their neighbors, and save those
-        minima = []
-        for x in range(dim_x):
-            for y in range(dim_y):
-                px, py, p_height = extrema[x][y]
-
-                viable = True
-                for dx, dy in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]:
-                    nx = (x + dx + dim_x) % dim_x
-                    ny = (y + dy + dim_y) % dim_y
-
-                    if extrema[nx][ny][2] < p_height:
-                        viable = False
-                        break
-
-                if viable: minima.append((px, py, p_height))
-
-        # for px, py, p_height in highest_peaks:
-        #     height_map[px][py] += cfg.biome_slice
-
-        # Make lakes
-        # Go through the lowest points and "fill" the basins in
-        for px, py, p_height in minima:
-            # If this valley is too low, or its already been filled, or it fails the random chance, don't attempt to fill it
-            if p_height <= cfg.beach or height_map[px][py] > cfg.height_limit or random.random() > lake_generation_chance: continue
-
-            # Keep track of some important stats
-            # We fill lakes level by level so that we avoid spilling over
-            # next_to_fill is a cache that keeps track of the tiles marked for filling so that we don't accidentally overflow
-            # filled is a cache that keeps track of all the tiles affected, in case we want to change them in bulk (like removing small lakes)
-            lowest_height = p_height
-            current_height = p_height
-            next_to_fill = []
-            filled = []
-
-            # Start a queue, organized by height so that the lowest heights are used first
-            q = [(px, py, p_height)]
-            while q:
-                qx, qy, q_height = q.pop(0)
-
-                # If we encounter a height greater than the last, that means that all the lower heights in this region have been used up
-                # We can use and clear the next_to_fill cache now
-                # Otherwise, this tile can be added to the next_to_fill cache
-                if q_height > current_height:
-                    for x, y in next_to_fill:
-                        height_map[x][y] += cfg.biome_slice
-                    current_height = height_map[qx][qy]
-                    for p in next_to_fill:
-                        filled.append(p)
-                    next_to_fill = []
-                else:
-                    next_to_fill.append((qx, qy))
-
-                # Keep track of whether we will overflow
-                # Overflowing occurs when we encounter a tile lower than our starting height
-                # This can only happen if the highest tile currently eventually leads to a slope that goes too low
-                # In this case, we want to stop what we are doing and ignore the rest of the next_to_fill cache, since
-                # Anything in there at this point will include tiles the same height as the highest tile
-                overflowing = False
-                # Check all the neighbors of the current tile
-                for dx, dy in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)]:
-                    x = self.nx(qx, dx)
-                    y = self.ny(qy, dy)
-
-                    # If the tile has already been affected or is part of a queue, skip it
-                    if height_map[x][y] > cfg.height_limit or (x, y) in next_to_fill or (x, y, height_map[x][y]) in q: continue
-                    # If the tile is too low, its overflowing
-                    if height_map[x][y] < lowest_height:
-                        overflowing = True
-                        continue
-                    # We include any tiles that are greater than the lowest height - not the current height - because
-                    # It gives more flexibility. Often there are low tiles that are still part of a bigger basin
-                    # If it fits, add it to the queue
-                    else: bisect.insort(q, (x, y, height_map[x][y]), key=lambda p: p[2])
-
-                if overflowing: break
-
-            # If the lake is too small, undo all the changes we made
-            if len(filled) < min_lake_size:
-                for x, y in filled:
-                    height_map[x][y] -= cfg.biome_slice
-
-
-
     # Biome Mapping:
     #           Warm                            Cool
     #           0               1               2
@@ -1702,12 +991,3 @@ class TerrainGenerator:
 
                 biome = (coolness > -0.08) + (coolness > 0.08) + 3 * ( (wetness > -0.14) + (wetness > 0) + (wetness > 0.14) )
                 if cfg.beach <= height_map[x][y] <= cfg.height_limit: height_map[x][y] += (2 + biome) * cfg.biome_slice
-
-
-    def outline(self, a_map, value=0):
-        """Quick helper function to create an outline on the map"""
-        for x in range(self.width):
-            a_map[x][0] = value
-
-        for y in range(self.height):
-            a_map[0][y] = value
