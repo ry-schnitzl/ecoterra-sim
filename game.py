@@ -134,7 +134,7 @@ class ImperialGame:
         self.map.generator.lines(plate_map, 8)
         self.graphics.loading_bar_message = "Forging World Plates . . ."
         plates = self.map.generator.plates(plate_map, min_size=500)
-        # land_plates = self.map.generator.centralized_land_plates(plates, 0.2, centers=4, irregularity=0.5)
+        #land_plates = self.map.generator.centralized_land_plates(plates, 0.2, centers=4, irregularity=0.5)
         land_plates = self.map.generator.random_land_plates(plates, 0.23)
 
         # Generate the main continents
@@ -142,20 +142,30 @@ class ImperialGame:
         self.map.generator.continental(self.map.tile, plate_map, land_plates, 95)
 
         # Create the tectonic map, and add tectonic effects to the continental map
-        tectonic_map = np.zeros([self.map.dim.x, self.map.dim.y], dtype=int)
-        self.graphics.loading_bar_message = "Analyzing Tectonic Activity . . ."
-        self.map.generator.tectonics(tectonic_map, plate_map)
-        self.graphics.loading_bar_message = "Materializing Mountain Ranges . . ."
-        self.map.generator.apply_tectonic_effects(self.map.tile, tectonic_map, 0, 95)
+        # tectonic_map = np.zeros([self.map.dim.x, self.map.dim.y], dtype=int)
+        # self.graphics.loading_bar_message = "Analyzing Tectonic Activity . . ."
+        # self.map.generator.tectonics(tectonic_map, plate_map)
+        # self.graphics.loading_bar_message = "Materializing Mountain Ranges . . ."
+        # self.map.generator.apply_tectonic_effects(self.map.tile, tectonic_map, 0, 95)
+        # self.map.tile = tectonic_map
 
         # Generate two waves of rivers
         self.graphics.loading_bar_message = "Spawning River Systems . . ."
-        self.map.generator.generate_rivers(self.map.tile, wet_river_chance=1, trials=8)
-        self.map.generator.generate_rivers(self.map.tile, wet_river_chance=0.5, trials=8, granularity=0.1)
+        self.map.generator.river_candidate(self.map.tile, min_flow=70, widen_flow=500)
+        # self.map.generator.generate_rivers(self.map.tile, wet_river_chance=1, trials=8)
+        # self.map.generator.generate_rivers(self.map.tile, wet_river_chance=0.5, trials=8, granularity=0.1)
 
         # Generate the biome distribution
         self.graphics.loading_bar_message = "Populating the Biosphere . . ."
         self.map.generator.generate_biomes(self.map.tile)
+
+        # counts = [0] * 15
+        # for x in range(self.map.dim.x):
+        #     for y in range(self.map.dim.y):
+        #         counts[cfg.get_biome(self.map.tile[x][y])] += 1
+        #
+        # for i, count in enumerate(counts):
+        #     print(cfg.biome_name[i], count)
 
         self.map.is_generated = True
 

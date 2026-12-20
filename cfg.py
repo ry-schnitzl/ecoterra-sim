@@ -115,7 +115,7 @@ biome_color_stages = [
                     [tropics + beach,               (103, 114, 67)],
                     [tropics + lowlands,            (4, 179, 41)],
                     [tropics + mountains,           (4, 61, 7)],
-                    [tropics + snow_caps,           (42, 84, 12)],
+                    [tropics + snow_caps,           (54, 196, 26)],
                     [tropics + height_limit,        (128, 153, 119)],
                     [rainforest + beach,            (156, 145, 62)],
                     [rainforest + lowlands,         (7, 168, 58)],

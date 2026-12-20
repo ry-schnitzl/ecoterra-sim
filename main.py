@@ -9,4 +9,5 @@ if __name__ == '__main__':
     sim.use_color_scheme_biomes()
     sim.set_map_size(500, 500)
     sim.generate_testing()
+    #sim.generate()
     sim.run()
