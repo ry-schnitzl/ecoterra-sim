@@ -25,6 +25,8 @@ class GraphicData:
         self.scale = 5
 
         self.allowed_scale_range = (1, 150)
+        # Entities such as forests are only drawn when each tile is at least this many pixels wide
+        self.entity_min_scale = 8
 
         self.loading_bar_rect = (100, 600, 500, 50)
         self.loading_bar_fill = 0
@@ -96,7 +98,14 @@ class GraphicData:
     def set_message(self, message):
         self.loading_bar_message = message
 
+    def theme(self):
+        """The colors and font of the loading bar, for other windows to match."""
+        return {"background": cfg.SKY_BLUE, "panel": cfg.LIGHT_GRAY, "gold": cfg.GOLD, "font": "Felix Titling",
+                "bar_colors": self.loading_bar_colors, "water": self.loading_bar_colors[0]}
+
     def create_loading_bar_cache(self, color_range=(0,0)):
+        # The colors of the bar's bands, in order, so other windows can use the same theme
+        self.loading_bar_colors = self.color[color_range[0]:max(color_range[1], color_range[0] + 1)]
         cache = Surface((self.loading_bar_rect[2], self.loading_bar_rect[3]))
         cache.fill(self.color[color_range[0]])
         total_c = color_range[1] - color_range[0] + 1
@@ -120,7 +129,7 @@ class GraphicData:
 
         font_size = self.loading_bar_rect[3] // 3
         font = SysFont('Felix Titling', font_size, bold=True)
-        message = font.render(self.loading_bar_message, 1, (133, 120, 11))
+        message = font.render(self.loading_bar_message, 1, cfg.GOLD)
         width = len(self.loading_bar_message) * (font_size // 2)
         message_x = self.loading_bar_rect[0] + 0.5 * self.loading_bar_rect[2] - 0.5 * width
         message_y = self.loading_bar_rect[1] + 0.5 * self.loading_bar_rect[3] - 0.5 * font_size
@@ -158,9 +167,11 @@ class GraphicData:
 
         biomes = get_biome(tiles)
         heights = (tiles - cfg.beach) % cfg.biome_slice + cfg.beach
-        # Biome 0 is generic terrain and 1 is rivers; anything below the lowlands is beach or ocean
-        # Lava isn't blended either, because the flows are so thin that their color would be lost
-        blendable = (biomes > 1) & (biomes != cfg.volcano // cfg.biome_slice) & (heights >= cfg.lowlands)
+        # Only the standard biomes, from desert up to just below rivers, are blended. Generic terrain, rivers and lava
+        # keep their colors; lava because the flows are so thin that their color would be lost.
+        # Anything below the lowlands is beach or ocean
+        standard = (biomes >= cfg.desert // cfg.biome_slice) & (biomes < cfg.river // cfg.biome_slice)
+        blendable = standard & (heights >= cfg.lowlands)
         sea = tiles < cfg.beach
 
         # The fourth channel counts the tiles, so that one sum gives both the total color and the tile count
@@ -234,6 +245,20 @@ class GraphicData:
             elif game.mode.view == "topography":
                 self.create_region_cache_topography(map)
             self.region_prepared = True
+
+    def draw_entities(self, map):
+        """Draw every entity that can be seen, if the view is zoomed in far enough."""
+        if self.scale < self.entity_min_scale or not self.region_prepared: return
+        # One extra tile on each side catches the trees that hang over from just outside the screen
+        left, top = math.floor(self.origin.x) - 1, math.floor(self.origin.y) - 1
+        right = math.floor(self.origin.x + self.screen.get_width() / self.scale) + 1
+        bottom = math.floor(self.origin.y + self.screen.get_height() / self.scale) + 1
+        visible = [(entity, offset) for entity, offset in map.entities_in_area(left, top, right, bottom)
+                   if left <= entity.position.x + offset.x <= right and top <= entity.position.y + offset.y <= bottom]
+        # Draw from the top of the screen down, so that lower entities are in front of the ones behind them
+        visible.sort(key=lambda found: found[0].position.y + found[1].y)
+        for entity, offset in visible:
+            entity.display(self, offset)
 
     def draw_mouse_info(self, map):
         pos_pix = mouse.get_pos()

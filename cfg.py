@@ -1,6 +1,7 @@
 SKY_BLUE = (189, 239, 255)
 WHITE = (255, 255, 255)
 LIGHT_GRAY = (204, 208, 219)
+GOLD = (133, 120, 11)
 
 basal = 0
 shallows = 20
@@ -13,28 +14,29 @@ snow_caps = 80
 height_limit = 95
 biome_slice = 64
 
-river = 1 * biome_slice
-desert = 2 * biome_slice
-scrubland = 3 * biome_slice
-montane = 4 * biome_slice
-mediterranean = 5 * biome_slice
-steppe = 6 * biome_slice
-tundra = 7 * biome_slice
-savannah = 8 * biome_slice
-thornforest = 9 * biome_slice
-tiaga = 10 * biome_slice
-tropics = 11 * biome_slice
-rainforest = 12 * biome_slice
-deciduous = 13 * biome_slice
+# The standard biomes come first, then the special ones that generate_biomes never picks
+desert = 1 * biome_slice
+scrubland = 2 * biome_slice
+montane = 3 * biome_slice
+mediterranean = 4 * biome_slice
+steppe = 5 * biome_slice
+tundra = 6 * biome_slice
+savannah = 7 * biome_slice
+thornforest = 8 * biome_slice
+tiaga = 9 * biome_slice
+tropics = 10 * biome_slice
+rainforest = 11 * biome_slice
+deciduous = 12 * biome_slice
+river = 13 * biome_slice
 volcano = 14 * biome_slice
 
 
-biome_name = ["Generic", "River",
+biome_name = ["Generic",
               "Desert", "Scrubland", "Montane",
               "Mediterranean", "Steppe", "Tundra",
               "Savannah", "Thornforest", "Tiaga",
               "Tropics", "Rainforest", "Deciduous",
-              "Volcano",
+              "River", "Volcano",
               "Ocean"]  # Ocean has to stay last, because its biome number is -1
 
 def get_biome(tile):
@@ -53,11 +55,6 @@ biome_color_stages = [
                     [mountains,                     (56, 47, 38)],
                     [snow_caps,                     (220, 220, 220)],
                     [height_limit,                  (255,255,255)],
-                    [river + beach,                 (67, 244, 202)],
-                    [river + lowlands,              (92, 159, 167)],
-                    [river + mountains,             (55, 70, 86)],
-                    [river + snow_caps,             (119, 119, 180)],
-                    [river + height_limit,          (186, 221, 219)],
                     [desert + beach,                (235, 204, 164)],
                     [desert + lowlands,             (235, 204, 109)],
                     [desert + mountains,            (75, 62, 25)],
@@ -123,6 +120,11 @@ biome_color_stages = [
                     [deciduous + mountains,         (51, 70, 53)],
                     [deciduous + snow_caps,         (148, 156, 166)],
                     [deciduous + height_limit,      (255, 255, 255)],
+                    [river + beach,                 (67, 244, 202)],
+                    [river + lowlands,              (92, 159, 167)],
+                    [river + mountains,             (55, 70, 86)],
+                    [river + snow_caps,             (119, 119, 180)],
+                    [river + height_limit,          (186, 221, 219)],
                     [volcano + beach,               (18, 16, 16)],
                     [volcano + lowlands - 1,        (24, 18, 17)],
                     [volcano + lowlands,            (92, 24, 14)],

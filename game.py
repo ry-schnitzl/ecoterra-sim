@@ -8,6 +8,7 @@ from cfg import get_biome
 from map import MapData
 from graphics import GraphicData
 from simulation import SimulationData
+from stats_window import StatsWindow
 
 
 class ModeData:
@@ -28,17 +29,25 @@ class ImperialGame:
         self.map = MapData()
         self.sim = SimulationData()
         self.graphics = GraphicData(width, height, self.get_window_focus, ups / fps)
+        # The window that charts the forests. It opens once the world is generated
+        self.stats = None
 
     def use_standard_settings(self):
         self.graphics.use_color_scheme_biomes()
-        self.map.set_map_size(1000, 1000)
+        self.map.set_map_size(400, 400)
 
     def generate_new_world(self):
         self.map.generate_world(self.graphics)
+        self.map.populate_world(1000)
+
+        self.stats = StatsWindow(self.graphics.theme())
+        self.stats.send_world(self.map)
+        self.stats.update(self.sim.ticks, self.map, force=True)
 
     def draw(self):
         self.graphics.draw_regions(self, self.map)
         if not self.map.is_generated: self.graphics.screen.fill(cfg.SKY_BLUE)
+        else: self.graphics.draw_entities(self.map)
 
         self.graphics.draw_mouse_info(self.map)
 
@@ -51,7 +60,8 @@ class ImperialGame:
             while self.graphics.elapsed_frames > self.graphics.frames_per_tick:
                 self.graphics.elapsed_frames -= self.graphics.frames_per_tick
                 if self.mode.is_playing:
-                    self.sim.tick()
+                    self.sim.tick(self.map)
+                    if self.stats: self.stats.update(self.sim.ticks, self.map)
             self.draw()
 
             pygame.display.update()

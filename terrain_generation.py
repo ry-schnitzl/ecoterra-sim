@@ -952,7 +952,7 @@ class TerrainGenerator:
         new_heights = np.where(bank, np.minimum(new_heights, banked), new_heights)
 
         # Wet rivers move into the river biome; sinks are left exactly as they were
-        new_heights = np.where(river & wet, new_heights + cfg.biome_slice, new_heights)
+        new_heights = np.where(river & wet, new_heights + cfg.river, new_heights)
         new_heights = np.where(sink, heights, new_heights)
         height_map[:] = new_heights
         self.loading_bar(1)
@@ -990,4 +990,4 @@ class TerrainGenerator:
                 coolness = coolness_noise(x, y, coolness_seed)
 
                 biome = (coolness > -0.08) + (coolness > 0.08) + 3 * ( (wetness > -0.14) + (wetness > 0) + (wetness > 0.14) )
-                if cfg.beach <= height_map[x][y] <= cfg.height_limit: height_map[x][y] += (2 + biome) * cfg.biome_slice
+                if cfg.beach <= height_map[x][y] <= cfg.height_limit: height_map[x][y] += cfg.desert + biome * cfg.biome_slice
