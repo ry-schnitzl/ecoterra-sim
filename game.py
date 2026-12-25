@@ -11,6 +11,11 @@ from simulation import SimulationData
 from stats_window import StatsWindow
 
 
+# How many ticks a new world is simulated for before it is shown. The forests are already generated close to a stable
+# population, so 0 is normally enough. More makes the game load slower
+SETTLE_TICKS = 0
+
+
 class ModeData:
     def __init__(self, ups):
         self.ups = ups # simulation updates per second
@@ -38,7 +43,8 @@ class ImperialGame:
 
     def generate_new_world(self):
         self.map.generate_world(self.graphics)
-        self.map.populate_world(1000)
+        self.map.populate_world(self.graphics)
+        self.map.settle_world(self.graphics, SETTLE_TICKS)
 
         self.stats = StatsWindow(self.graphics.theme())
         self.stats.send_world(self.map)

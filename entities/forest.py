@@ -1,5 +1,10 @@
+import functools
+import itertools
+import math
 import os
 import random
+
+import numpy as np
 
 from pygame import Vector2, image, transform
 
@@ -11,29 +16,71 @@ SMALL, MEDIUM, LARGE = 0, 1, 2
 # The trees drawn at each level, from level 1 to level 5
 TREES_AT_LEVEL = [
     [SMALL, SMALL],
-    [MEDIUM, SMALL, SMALL],
-    [MEDIUM, MEDIUM, SMALL, SMALL],
-    [LARGE, MEDIUM, MEDIUM, SMALL, SMALL],
+    [MEDIUM, SMALL],
+    [LARGE, MEDIUM, SMALL],
+    [LARGE, MEDIUM, MEDIUM],
     [LARGE, LARGE, MEDIUM, MEDIUM],
 ]
 MAX_LEVEL = len(TREES_AT_LEVEL)
 MAX_TREES = max(len(trees) for trees in TREES_AT_LEVEL)
 
-# Each tick, a forest has this chance of getting one tick older. When its age reaches AGE_TO_GROW, the age goes
-# back to 0 and the forest grows a level, or, at the top level, spreads a new forest nearby
-AGE_CHANCE = 0.1
-AGE_TO_GROW = 1
-# How far away a forest can spread a new one, in tiles in any direction
-SPREAD_DISTANCE = 3
-# A forest stops spreading once this share of the tiles around it that can grow trees already have a forest
-CROWDED_DISTANCE = 5
-CROWDED_DENSITY = 0.1
+# Each tick, a forest has an AGE_CHANCE of getting older, towards growing a level and towards spreading a new forest
+# nearby, each with its own counter that goes back to 0 when it happens. It also has AGE_CHANCE * LIFETIME_CHANCE of
+# counting up its lifetime, so on average it counts its lifetime on LIFETIME_CHANCE of the times it gets older
+AGE_CHANCE = 0.001
+LIFETIME_CHANCE=0.4
+# Forests close to a river or the ocean multiply both chances by these when they are created. River water helps
+# forests: they get older faster and count their lifetime slower. The salty ocean does the opposite. The effect is
+# strongest right next to the water and fades evenly with distance, to nothing at WATER_DISTANCE + 1 tiles away, so a
+# modifier only partly applies in between. A forest close to both gets both.
+# The density modifiers multiply CROWDED_DENSITY for the tile a new forest would be planted on, so river banks can hold
+# denser forests and coasts sparser ones
+WATER_DISTANCE = 3
+RIVER_AGE_MOD = 1.0
+RIVER_LIFETIME_MOD = 1.0
+RIVER_DENSITY_MOD = 2
+OCEAN_AGE_MOD = 1.0
+OCEAN_LIFETIME_MOD = 1.0
+OCEAN_DENSITY_MOD = 0.75
+# The biomes that can grow forests are Generic up to just below River. The tree sheet has a column for each of them
+FOREST_BIOMES = cfg.river // cfg.biome_slice
+# Each biome's base age to grow a level, base age between spreads, and base lifetime, in biome order.
+# A forest is removed from the map when it reaches its lifetime. It still gets its last chance to grow or spread first
+#                Generic Desert Scrub Montane Medit Steppe Tundra Savan Thorn Tiaga Tropics Rain Decid
+AGE_TO_GROW   = [100,      100,     100,    100,      100,    100,     100,     100,    100,    100,    100,      100,   100]
+AGE_TO_SPREAD = [100,      100,     100,    100,      100,    100,     100,     100,    100,    100,    100,      100,   100]
+LIFETIME      = [100,     100,    100,   100,     100,   100,    100,    100,   100,   100,   100,     100,  100]
+# Each level multiplies its biome's base by its modifier, from level 1 to 5. inf means forests at that level never
+# grow, spread or die of old age. Levels after the last one that grows only come from forests that are created at them
+inf = math.inf
+GROW_LVL_MOD = [0.25, 0.25, 0.25, 0.25, inf]
+SPREAD_LVL_MOD = [inf, inf, inf, inf, 0.2]
+LIFETIME_LVL_MOD = [inf, 1, 1, 1, 1]
 
-# The tree sheet has a column for every biome that can grow trees, starting with Generic, and a row for every size.
-# Rivers, volcanoes and everything after them have no column
+assert all(len(base) == FOREST_BIOMES for base in (AGE_TO_GROW, AGE_TO_SPREAD, LIFETIME)), "Every forest biome needs bases"
+assert all(len(mod) == MAX_LEVEL for mod in (GROW_LVL_MOD, SPREAD_LVL_MOD, LIFETIME_LVL_MOD)), "Every level needs modifiers"
+assert GROW_LVL_MOD[-1] == inf, "The top level can't grow"
+# How far away a forest can spread a new one, in tiles in any direction
+SPREAD_DISTANCE = 5
+# How much more likely closer tiles are to get the new forest. Each tile's chance of being tried first is
+# 1 / distance ** SPREAD_FALLOFF, so 0 makes every tile in reach equally likely
+SPREAD_FALLOFF = 3
+# The more crowded the tiles around a spot are, the less likely a new forest is to be planted there. The chance falls
+# evenly from 100% where none of the tiles around it that can grow trees have a forest, to 0% where CROWDED_DENSITY of
+# them do. A gradual chance instead of a hard cutoff keeps forests from settling into stripes over many generations.
+# The tiles around it are the circle within CROWDED_DISTANCE
+CROWDED_DISTANCE = 4
+CROWDED_DENSITY = 0.4
+
+# How many moments of forests' lives are worked out for each biome when a new world is populated. The starting forests
+# are each given one of them, so that they are a realistic mix of ages
+LIFE_SAMPLES = 20000
+# How many times a spreading forest picks a tile at random before it checks every tile in reach instead
+SPREAD_TRIES = 20
+
+# The tree sheet has a column for every biome in FOREST_BIOMES, starting with Generic, and a row for every size
 SPRITE_PATH = os.path.join(os.path.dirname(__file__), "..", "assets", "tree.png")
 SPRITE_SIZE = 16
-FOREST_BIOMES = cfg.river // cfg.biome_slice
 
 # How many tiles wide a tree sprite is drawn. The trees only fill part of their sprite, so 1 lets them fit in a tile
 TREE_SPRITE_TILES = 1.5
@@ -83,28 +130,75 @@ def create_layouts(count=LAYOUT_COUNT):
 LAYOUTS = create_layouts()
 
 
+def water_effect(distance):
+    """How strongly water this far away affects a forest: 1 right next to it, falling evenly to 0 at WATER_DISTANCE + 1
+    tiles away. Forests can't grow on water, so the closest they can be is 1 tile. Works on whole arrays too."""
+    return np.clip(1 - (distance - 1) / WATER_DISTANCE, 0.0, 1.0)
+
+
+def scaled(modifier, effect):
+    """A modifier applied as strongly as the effect: all of it at 1, and none (a modifier of 1) at 0."""
+    return 1 + (modifier - 1) * effect
+
+
+@functools.lru_cache
+def circle_offsets(radius):
+    """The (dx, dy) offsets of every tile in a circle around a tile, as two arrays. A tile is inside when its distance
+    is at most radius + 0.5, which rounds off the circle's edge instead of leaving single tiles poking out of it."""
+    reach = np.arange(-radius, radius + 1)
+    dx, dy = (offset.ravel() for offset in np.meshgrid(reach, reach, indexing="ij"))
+    inside = dx ** 2 + dy ** 2 <= (radius + 0.5) ** 2
+    return dx[inside], dy[inside]
+
+
+@functools.lru_cache
+def spread_offsets():
+    """The (dx, dy) of every tile that a forest can spread to, and the running total of their weights, for picking
+    one with random.choices. Closer tiles weigh more: each has a weight of 1 / distance ** SPREAD_FALLOFF."""
+    reach = range(-SPREAD_DISTANCE, SPREAD_DISTANCE + 1)
+    offsets = [(dx, dy) for dx in reach for dy in reach if dx or dy]
+    return offsets, list(itertools.accumulate(math.hypot(dx, dy) ** -SPREAD_FALLOFF for dx, dy in offsets))
+
+
 class Forest(Entity):
     """A forest on one tile. It grows through 5 levels, drawing more and bigger trees at each one."""
 
-    # The map only updates a forest on this share of the ticks, so every update makes it one tick older
-    tick_chance = AGE_CHANCE
+    # The map updates forests on this share of the ticks. It is the highest chance any forest can have of getting
+    # older, so each forest then rolls its own age_chance and lifetime_chance against it
+    tick_chance = min(1.0, AGE_CHANCE * max(1, RIVER_AGE_MOD, OCEAN_AGE_MOD, RIVER_AGE_MOD * OCEAN_AGE_MOD))
 
     # The tree sheet, cut into sprites, and those sprites scaled to the size they were last drawn at
     sprites = None
     scaled_sprites = {}
     scaled_size = None
 
-    def __init__(self, position, biome, level=1, age=0, health=100):
+    def __init__(self, position, biome, level=1, age=0, lifetime=0, spread_age=0, health=100):
         """position: the forest's tile. It is rounded down to whole numbers, because forests only sit on tiles.
         biome: the biome number of the forest's trees, from Generic (0) up to just below River.
         level: how big the forest has grown, from 1 to 5.
-        age: how far the forest is towards growing its next level, from 0 to AGE_TO_GROW."""
+        age: how far the forest is towards growing its next level, from 0 to its biome's AGE_TO_GROW times its
+            level's GROW_LVL_MOD.
+            It only counts at levels that can grow.
+        lifetime: how long the forest has lived, counted up at random. It is removed when this reaches its biome's
+            LIFETIME times its level's LIFETIME_LVL_MOD.
+        spread_age: how far the forest is towards spreading again, from 0 to its biome's AGE_TO_SPREAD times its
+            level's SPREAD_LVL_MOD.
+            It only counts at levels that can spread."""
         super().__init__((int(position[0]), int(position[1])), health)
         if not self.is_valid_biome(biome):
             raise ValueError(f"Forests can't grow in the {cfg.biome_name[biome]} biome")
         self.biome = biome
         self.level = level
         self.age = age
+        self.lifetime = lifetime
+        self.spread_age = spread_age
+        # The forest's own chances each tick of getting older and of counting up its lifetime. They depend on whether
+        # it is close to a river or the ocean, so they are worked out when it is added to the map
+        # How far the forest is from the nearest river and ocean tile, and how strongly each affects it, from 0 to 1
+        self.river_distance = self.ocean_distance = inf
+        self.river_effect = self.ocean_effect = 0.0
+        self.age_chance = AGE_CHANCE
+        self.lifetime_chance = AGE_CHANCE * LIFETIME_CHANCE
 
         # Which of the precomputed tree layouts the forest uses. It stays the same as the forest grows
         self.layout = random.randrange(len(LAYOUTS))
@@ -131,41 +225,164 @@ class Forest(Entity):
     def overlaps(self, other):
         return isinstance(other, Forest) and other.position == self.position
 
+    def on_add(self, map):
+        x, y = int(self.position.x), int(self.position.y)
+        map.forest_grid[x, y] = self.biome + 1
+        map.forests_nearby[self.crowding_area(map, x, y)] += 1
+        # Work out the forest's own chances from the water around it
+        if map.forest_room is None: Forest.prepare_map(map)
+        self.river_distance, self.ocean_distance = float(map.river_distance[x, y]), float(map.ocean_distance[x, y])
+        self.river_effect = float(water_effect(self.river_distance))
+        self.ocean_effect = float(water_effect(self.ocean_distance))
+        age_mod = scaled(RIVER_AGE_MOD, self.river_effect) * scaled(OCEAN_AGE_MOD, self.ocean_effect)
+        lifetime_mod = scaled(RIVER_LIFETIME_MOD, self.river_effect) * scaled(OCEAN_LIFETIME_MOD, self.ocean_effect)
+        self.age_chance = AGE_CHANCE * age_mod
+        self.lifetime_chance = AGE_CHANCE * LIFETIME_CHANCE * lifetime_mod
+
+    def on_remove(self, map):
+        x, y = int(self.position.x), int(self.position.y)
+        map.forest_grid[x, y] = 0
+        map.forests_nearby[self.crowding_area(map, x, y)] -= 1
+
     def tick(self, map):
-        self.age += 1
-        if self.age < AGE_TO_GROW: return
-        self.age = 0
-        if self.level < MAX_LEVEL: self.level += 1
-        elif not self.is_crowded(map): self.spread(map)
+        # The map calls this on a tick_chance share of the ticks, so dividing by it gives each forest its own chances
+        if random.random() < self.lifetime_chance / Forest.tick_chance: self.lifetime += 1
+        if random.random() < self.age_chance / Forest.tick_chance: self.get_older(map)
+        if self.is_too_old(): map.remove_entity(self)
+
+    def is_too_old(self):
+        """Whether the forest has reached the end of its lifetime."""
+        return self.lifetime >= LIFETIME[self.biome] * LIFETIME_LVL_MOD[self.level - 1]
+
+    @staticmethod
+    def sample_lives(biome):
+        """Play out the lives of single forests of a biome, without a map, to find out what a settled population of
+        them looks like.
+
+        Returns (moments, spreads). moments is a list of (level, age, lifetime, spread_age), one for each time the
+        forests got older. A random one of them is what a random forest in a settled population is like, because the
+        longer forests spend at a stage of life, the more often it is in the list. spreads is how many times a forest
+        tries to spread in its life, on average.
+        The effect of water on how fast forests age is left out."""
+        moments = []
+        lives = spreads = 0
+
+        def count_spread(map):
+            nonlocal spreads
+            spreads += 1
+
+        while len(moments) < LIFE_SAMPLES:
+            forest = Forest((0, 0), biome)
+            forest.spread = count_spread
+            lives += 1
+            # The limit is for forests that never die of old age
+            for _ in range(LIFE_SAMPLES):
+                moments.append((forest.level, forest.age, forest.lifetime, forest.spread_age))
+                if random.random() < LIFETIME_CHANCE: forest.lifetime += 1
+                forest.get_older(None)
+                if forest.is_too_old(): break
+        return moments, spreads / lives
+
+    def get_older(self, map):
+        """Count towards spreading and growing a level, and spread or grow when the forest is old enough."""
+        # Spreading goes by the level the forest had at the start of the update, so a forest that just grew into a
+        # level that can spread starts counting on its next update
+        spread_every = AGE_TO_SPREAD[self.biome] * SPREAD_LVL_MOD[self.level - 1]
+        if spread_every != inf:
+            self.spread_age += 1
+            if self.spread_age >= spread_every:
+                self.spread_age = 0
+                self.spread(map)
+        grow_every = AGE_TO_GROW[self.biome] * GROW_LVL_MOD[self.level - 1]
+        if grow_every != inf:
+            self.age += 1
+            if self.age >= grow_every:
+                # The new level spreads at its own rate, so it starts counting towards its first spread from 0
+                self.age = 0
+                self.spread_age = 0
+                self.level += 1
 
     def spread(self, map):
-        """Plant a new level 1 forest on a random tile up to SPREAD_DISTANCE away. Every tile in reach is tried in a
-        random order, so the forest only fails to spread if there is nowhere left to put one.
+        """Try to plant a new level 1 forest on a random tile up to SPREAD_DISTANCE away, closer tiles more likely.
+        The new forest only takes root with the planting_chance of its tile, so spreading into crowded areas often fails.
         Returns the new forest, or None if it couldn't spread."""
-        reach = range(-SPREAD_DISTANCE, SPREAD_DISTANCE + 1)
-        spots = [(dx, dy) for dx in reach for dy in reach if dx or dy]
-        random.shuffle(spots)
-        for dx, dy in spots:
-            x, y = self.position.x + dx, self.position.y + dy
-            biome = map.get_biome(x, y)
-            if not self.is_valid_biome(biome): continue
-            if not self.is_valid_height(map.get_height(x, y)): continue
-            # add_entity returns an error number instead of the forest if the tile is taken
-            forest = map.add_entity(Forest((x, y), self.biome))
-            if not isinstance(forest, int): return forest
-        return None
+        if map.forest_room is None: Forest.prepare_map(map)
+        width, height = int(map.dim.x), int(map.dim.y)
+        left, top = int(self.position.x), int(self.position.y)
+        offsets, weights = spread_offsets()
 
-    def is_crowded(self, map):
-        """Whether at least CROWDED_DENSITY of the tiles within CROWDED_DISTANCE that can grow trees have a forest."""
-        x, y = int(self.position.x), int(self.position.y)
-        reach = range(-CROWDED_DISTANCE, CROWDED_DISTANCE + 1)
-        room = sum(self.is_valid_biome(map.get_biome(x + dx, y + dy)) for dx in reach for dy in reach)
-        area = (x - CROWDED_DISTANCE, y - CROWDED_DISTANCE, x + CROWDED_DISTANCE, y + CROWDED_DISTANCE)
-        # The chunks reach past the area, so only count the forests inside it
-        forests = sum(1 for entity, offset in map.entities_in_area(*area) if isinstance(entity, Forest)
-                      and area[0] <= entity.position.x + offset.x <= area[2]
-                      and area[1] <= entity.position.y + offset.y <= area[3])
-        return forests >= CROWDED_DENSITY * room
+        def is_open(offset):
+            """Forests must be able to grow on the tile (the right biome and height), and none can be there yet."""
+            x, y = (left + offset[0]) % width, (top + offset[1]) % height
+            return map.forest_growable[x, y] and not map.forest_grid[x, y]
+
+        # Pick a tile, closer ones more likely, and pick again if it isn't open. That gives every open tile the same
+        # chance as finding them all first and picking one of those, but it is much faster because most tiles are open
+        for _ in range(SPREAD_TRIES):
+            offset = random.choices(offsets, cum_weights=weights)[0]
+            if is_open(offset): break
+        else:
+            # There are few open tiles or none, so find them all
+            open_spots = [(offset, math.hypot(*offset) ** -SPREAD_FALLOFF) for offset in offsets if is_open(offset)]
+            if not open_spots: return None
+            offset = random.choices(*zip(*open_spots))[0]
+        x, y = (left + offset[0]) % width, (top + offset[1]) % height
+        if random.random() >= self.planting_chance(map, x, y): return None
+        forest = map.add_entity(Forest((x, y), self.biome))
+        # add_entity returns an error number instead of the forest if it refuses it
+        return None if isinstance(forest, int) else forest
+
+    @staticmethod
+    def crowding_area(map, x, y):
+        """The tiles in the circle within CROWDED_DISTANCE of a tile, wrapping around the map, for indexing the map's
+        grids. A circle treats every direction the same; a square would count farther along its diagonals, which
+        over many generations pushes forests into lines."""
+        dx, dy = circle_offsets(CROWDED_DISTANCE)
+        return (int(x) + dx) % int(map.dim.x), (int(y) + dy) % int(map.dim.y)
+
+    @staticmethod
+    def planting_chance(map, x, y):
+        """The chance that a new forest takes root on a tile, from 0 to 1. It falls evenly from 1 where none of the
+        tiles within CROWDED_DISTANCE that forests can grow on (the right biome and height) have a forest, to 0 where
+        CROWDED_DENSITY of them do, raised near rivers and lowered near the ocean by the tile's density modifier.
+        The map keeps all of these for every tile, so this is quick."""
+        if map.forest_room is None: Forest.prepare_map(map)
+        x, y = map.ix(x), map.iy(y)
+        share = map.forests_nearby[x, y] / max(map.forest_room[x, y], 1)
+        return max(0.0, 1 - share / (CROWDED_DENSITY * map.density_mod[x, y]))
+
+    @staticmethod
+    def prepare_map(map):
+        """Work out which tiles forests can grow on, for every tile how many of those are within CROWDED_DISTANCE of it,
+        and which tiles are close to a river or the ocean, wrapping around the map. The terrain doesn't change, so this
+        only happens once per map."""
+        tiles = np.asarray(map.tile)
+        biomes = cfg.get_biome(tiles)
+        heights = np.where(tiles < cfg.beach + cfg.biome_slice, tiles, (tiles - cfg.beach) % cfg.biome_slice + cfg.beach)
+        # The same rules as is_valid_biome and is_valid_height, for the whole map at once
+        map.forest_growable = (biomes >= 0) & (biomes < FOREST_BIOMES) & (heights >= cfg.lowlands) & (heights < cfg.mountains)
+        # Add up the circle around each tile, one offset at a time. Rolling by -offset brings the tile that far away
+        # onto each tile
+        growable = map.forest_growable.astype(np.int32)
+        room = np.zeros_like(growable)
+        for dx, dy in zip(*circle_offsets(CROWDED_DISTANCE)):
+            room += np.roll(growable, (-dx, -dy), axis=(0, 1))
+        map.forest_room = room
+
+        # How far each tile is from the nearest river tile, and from the ocean: anything below the beach. Only distances
+        # where the water still has an effect are worked out; anything farther is inf
+        rivers = biomes == cfg.river // cfg.biome_slice
+        ocean = tiles < cfg.beach
+        map.river_distance = np.full(rivers.shape, inf)
+        map.ocean_distance = np.full(ocean.shape, inf)
+        for dx, dy in zip(*circle_offsets(WATER_DISTANCE + 1)):
+            distance = math.hypot(dx, dy)
+            map.river_distance = np.where(np.roll(rivers, (-dx, -dy), axis=(0, 1)),
+                                          np.minimum(map.river_distance, distance), map.river_distance)
+            map.ocean_distance = np.where(np.roll(ocean, (-dx, -dy), axis=(0, 1)),
+                                          np.minimum(map.ocean_distance, distance), map.ocean_distance)
+        map.density_mod = (scaled(RIVER_DENSITY_MOD, water_effect(map.river_distance))
+                           * scaled(OCEAN_DENSITY_MOD, water_effect(map.ocean_distance)))
 
     def trees(self):
         """The (size, spot) of every tree drawn at the current level, from the back of the tile to the front."""

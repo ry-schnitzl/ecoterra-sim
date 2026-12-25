@@ -12,7 +12,7 @@ import queue
 import numpy as np
 
 import cfg
-from entities.forest import FOREST_BIOMES
+from entities.forest import FOREST_BIOMES, MAX_LEVEL, Forest
 
 # The game sends a summary every this many ticks
 SAMPLE_EVERY = 10
@@ -39,6 +39,9 @@ EMPTY_LAND = (235, 232, 174)
 def hex_color(code):
     return tuple(int(code[i:i + 2], 16) for i in (1, 3, 5))
 
+
+# One color for each forest level, from level 1 to 5. Levels are ordered, so they run from light to dark green
+LEVEL_COLORS = [hex_color(code) for code in ["#87b843", "#5c9f36", "#3a852d", "#256a27", "#134a1b"]]
 
 # One color for each biome that can grow forests, in biome order, used by both the chart and the density map.
 # They are picked so that biomes next to each other in the legend are easy to tell apart, including with color
@@ -85,11 +88,15 @@ class StatsWindow:
         if tick % SAMPLE_EVERY and not force: return
         grid = map.forest_grid
         counts = np.bincount(grid.ravel(), minlength=FOREST_BIOMES + 1)[1:FOREST_BIOMES + 1]
+        # How many forests are at each level. Levels change inside the forests, so they are counted here
+        levels = [0] * MAX_LEVEL
+        for entity in map.entities.get(Forest.tick_chance, []):
+            if isinstance(entity, Forest): levels[entity.level - 1] += 1
         # Count each biome's forests in every cell, then keep only the total and the biome with the most
         per_biome = np.stack([self.cells(grid == biome + 1) for biome in range(FOREST_BIOMES)], axis=2)
         totals = per_biome.sum(axis=2)
         dominant = per_biome.argmax(axis=2).astype(np.int8)
-        self.send(("sample", tick, counts.tolist(), totals, dominant))
+        self.send(("sample", tick, counts.tolist(), levels, totals, dominant))
 
     def cells(self, mask):
         """Count the True tiles of a mask in each cell of the density map."""
@@ -120,7 +127,7 @@ def run_window(messages, theme):
     label_font = font.SysFont("Arial", 12)
     small_font = font.SysFont("Arial", 11)
 
-    tabs = ["Total Population", "By Biome"]
+    tabs = ["Total Population", "By Biome", "By Level"]
     tab_rects = [Rect(12 + i * 172, 14, 168, 30) for i in range(len(tabs))]
     tab = 0
     chart_rect = Rect(12, 44, 520, 484)
@@ -131,7 +138,7 @@ def run_window(messages, theme):
     valid = None
     density = None
     dominant = None
-    ticks, totals, biome_counts = [], [], []
+    ticks, totals, biome_counts, level_counts = [], [], [], []
 
     def theme_strip(width, height):
         """The loading bar's diagonal color bands, drawn the same way as GraphicData.create_loading_bar_cache."""
@@ -227,49 +234,49 @@ def run_window(messages, theme):
             marker(points[i], LINE)
             tooltip([f"Tick {ticks[i]:,}", f"{totals[i]:,} forests"], points[i])
 
-    def draw_biomes(hover):
-        text("Forests per biome", title_font, INK, (chart_rect.left + 14, chart_rect.top + 12))
-        plot = Rect(chart_rect.left + 64, chart_rect.top + 50, chart_rect.width - 84, chart_rect.height - 184)
-        top, _ = nice_scale(max(max(counts) for counts in biome_counts))
+    def draw_series(title, labels, colors, history, columns, hover):
+        """A line chart with one line per series, such as one per biome or per level, and a legend under it.
+        history[sample][series] is the value of a series at that sample."""
+        text(title, title_font, INK, (chart_rect.left + 14, chart_rect.top + 12))
+        rows = math.ceil(len(labels) / columns)
+        plot = Rect(chart_rect.left + 64, chart_rect.top + 50, chart_rect.width - 84, chart_rect.height - 94 - 18 * rows)
+        top, _ = nice_scale(max(max(values) for values in history))
         plot_axes(plot, top)
-        lines = [line_points(plot, [counts[b] for counts in biome_counts], top) for b in range(len(names))]
+        lines = [line_points(plot, [values[s] for values in history], top) for s in range(len(labels))]
 
-        # The legend, three columns under the plot, with each biome's latest count
-        columns = 3
+        # The legend under the plot, with each series' latest value
         width = (chart_rect.width - 28) // columns
-        legend = []
-        for b, name in enumerate(names):
-            entry = Rect(chart_rect.left + 14 + (b % columns) * width, plot.bottom + 32 + (b // columns) * 18, width - 16, 16)
-            legend.append(entry)
+        legend = [Rect(chart_rect.left + 14 + (s % columns) * width, plot.bottom + 32 + (s // columns) * 18, width - 16, 16)
+                  for s in range(len(labels))]
 
-        # Pick the biome to highlight: the legend entry under the mouse, or on the plot, the line closest to it
+        # Pick the series to highlight: the legend entry under the mouse, or on the plot, the line closest to it
         i = hovered_sample(plot, hover)
-        highlight = next((b for b, entry in enumerate(legend) if hover and entry.collidepoint(hover)), None)
+        highlight = next((s for s, entry in enumerate(legend) if hover and entry.collidepoint(hover)), None)
         if highlight is None and i is not None:
-            highlight = min(range(len(names)), key=lambda b: abs(lines[b][i][1] - hover[1]))
+            highlight = min(range(len(labels)), key=lambda s: abs(lines[s][i][1] - hover[1]))
 
-        for b, points in enumerate(lines):
-            if b == highlight: continue
-            color = fade(BIOME_COLORS[b], 0.7) if highlight is not None else BIOME_COLORS[b]
+        for s, points in enumerate(lines):
+            if s == highlight: continue
+            color = fade(colors[s], 0.7) if highlight is not None else colors[s]
             draw.lines(screen, color, False, points, 1 if highlight is not None else 2)
         if highlight is not None:
-            draw.lines(screen, BIOME_COLORS[highlight], False, lines[highlight], 3)
+            draw.lines(screen, colors[highlight], False, lines[highlight], 3)
 
-        for b, (name, entry) in enumerate(zip(names, legend)):
-            color = BIOME_COLORS[b] if highlight in (None, b) else fade(BIOME_COLORS[b], 0.7)
+        for s, (label, entry) in enumerate(zip(labels, legend)):
+            color = colors[s] if highlight in (None, s) else fade(colors[s], 0.7)
             draw.line(screen, color, (entry.left, entry.centery), (entry.left + 14, entry.centery), 3)
-            ink = INK if highlight in (None, b) else fade(INK, 0.6)
-            text(name, label_font, ink, (entry.left + 20, entry.top + 1))
-            text(f"{biome_counts[-1][b]:,}", label_font, ink, (entry.right - 4, entry.top + 1), "right")
+            ink = INK if highlight in (None, s) else fade(INK, 0.6)
+            text(label, label_font, ink, (entry.left + 20, entry.top + 1))
+            text(f"{history[-1][s]:,}", label_font, ink, (entry.right - 4, entry.top + 1), "right")
 
         if i is not None:
             x = lines[0][i][0]
             draw.line(screen, INK, (x, plot.top), (x, plot.bottom))
-            if highlight is not None: marker(lines[highlight][i], BIOME_COLORS[highlight])
-            # Every biome at that tick, most forests first, with the highlighted one marked
-            order = sorted(range(len(names)), key=lambda b: -biome_counts[i][b])
-            rows = [f"Tick {ticks[i]:,}"] + [(BIOME_COLORS[b], f"{'> ' if b == highlight else ''}{names[b]}: "
-                                              f"{biome_counts[i][b]:,}") for b in order]
+            if highlight is not None: marker(lines[highlight][i], colors[highlight])
+            # Every series at that tick, largest first, with the highlighted one marked
+            order = sorted(range(len(labels)), key=lambda s: -history[i][s])
+            rows = [f"Tick {ticks[i]:,}"] + [(colors[s], f"{'> ' if s == highlight else ''}{labels[s]}: "
+                                              f"{history[i][s]:,}") for s in order]
             tooltip(rows, (x, plot.centery))
 
     def draw_density():
@@ -329,15 +336,16 @@ def run_window(messages, theme):
             except queue.Empty: break
             if message[0] == "world":
                 _, valid, names = message
-                ticks, totals, biome_counts = [], [], []
+                ticks, totals, biome_counts, level_counts = [], [], [], []
             elif message[0] == "sample":
-                _, tick, counts, density, dominant = message
+                _, tick, counts, levels, density, dominant = message
                 if ticks and tick <= ticks[-1]: continue
                 ticks.append(tick)
                 totals.append(sum(counts))
                 biome_counts.append(counts)
+                level_counts.append(levels)
                 if len(ticks) > MAX_SAMPLES:
-                    ticks, totals, biome_counts = ticks[::2], totals[::2], biome_counts[::2]
+                    ticks, totals, biome_counts, level_counts = ticks[::2], totals[::2], biome_counts[::2], level_counts[::2]
 
         screen.fill(theme["background"])
         screen.blit(header, (0, 0))
@@ -352,7 +360,9 @@ def run_window(messages, theme):
         if len(ticks) < 2:
             text("Waiting for the simulation to run", title_font, INK, (chart_rect.centerx, chart_rect.centery - 10), "center")
         elif tab == 0: draw_total(hover)
-        else: draw_biomes(hover)
+        elif tab == 1: draw_series("Forests per biome", names, BIOME_COLORS, biome_counts, 3, hover)
+        else: draw_series("Forests per level", [f"Level {level}" for level in range(1, MAX_LEVEL + 1)],
+                          LEVEL_COLORS, level_counts, 3, hover)
         draw_density()
         draw_summary()
 

@@ -57,8 +57,20 @@ class MapData:
         rows = math.ceil(self.dim.y / self.chunk_size)
         self.chunk = [[[] for _ in range(rows)] for _ in range(columns)]
         self.entities = {}
-        # The biome number + 1 of the forest on each tile, or 0 where there is none. It makes counting forests fast
+        # Records that forests keep up to date as they are added and removed, so they can be counted quickly.
+        # forest_grid holds the biome number + 1 of the forest on each tile, or 0 where there is none, and
+        # forests_nearby holds how many forests are in the square around each tile that forests check for crowding
         self.forest_grid = np.zeros((int(self.dim.x), int(self.dim.y)), dtype=np.int8)
+        self.forests_nearby = np.zeros((int(self.dim.x), int(self.dim.y)), dtype=np.int32)
+        # Which tiles forests can grow on, how many of those are in the circle around each tile, and how far each tile
+        # is from the nearest river and ocean tile. The terrain is generated after the chunks are made, so forests work these out
+        # the first time they need them
+        self.forest_growable = None
+        self.forest_room = None
+        self.river_distance = None
+        self.ocean_distance = None
+        # How much the water around each tile raises or lowers the density at which forests stop being planted there
+        self.density_mod = None
 
     def get_chunk(self, pos):
         """The list of entities in the chunk that holds a position, wrapping around the map."""
@@ -75,15 +87,24 @@ class MapData:
         chunk = self.get_chunk(entity.position)
         if any(entity.overlaps(other) for other in chunk): return ADD_OCCUPIED
         chunk.append(entity)
-        self.entities.setdefault(entity.tick_chance, []).append(entity)
-        if isinstance(entity, Forest): self.forest_grid[int(entity.position.x), int(entity.position.y)] = entity.biome + 1
+        group = self.entities.setdefault(entity.tick_chance, [])
+        # Remember where the entity is in its group, so it can be removed without searching for it
+        entity.group_index = len(group)
+        group.append(entity)
+        entity.on_add(self)
         return entity
 
     def remove_entity(self, entity):
         """Take an entity off the map."""
         self.get_chunk(entity.position).remove(entity)
-        self.entities[entity.tick_chance].remove(entity)
-        if isinstance(entity, Forest): self.forest_grid[int(entity.position.x), int(entity.position.y)] = 0
+        # Move the last entity of the group into the removed one's place, which is much faster than shifting the
+        # whole list. The order of a group doesn't matter, because entities are picked from it at random
+        group = self.entities[entity.tick_chance]
+        last = group.pop()
+        if last is not entity:
+            group[entity.group_index] = last
+            last.group_index = entity.group_index
+        entity.on_remove(self)
 
     def all_entities(self):
         """Every entity on the map."""
@@ -124,12 +145,54 @@ class MapData:
                 for entity in self.chunk[column][row]:
                     yield entity, Vector2(offset_x, offset_y)
 
-    def populate_world(self, count):
-        for i in range(count):
-            x = random.randint(0, int(self.dim.x) - 1)
-            y = random.randint(0, int(self.dim.y) - 1)
-            if Forest.is_valid_biome(self.get_biome(x,y)) and Forest.is_valid_height(self.get_height(x,y)):
-                self.add_entity(Forest(Vector2(x, y), self.get_biome(x, y)))
+    def populate_world(self, graphics, generations=2):
+        """Fill a new world with forests that are already close to how they end up after a long simulation: clumped
+        together, denser along rivers, sparser along the ocean, and a mix of ages.
+
+        First, forests are planted on the tiles they can grow on, in a random order, each with the planting chance of
+        its tile. Then random forests spread or die until they have been replaced a number of times, as often as they
+        would in the simulation, but without waiting for them to age. Last, each gets a random moment of life.
+
+        generations: how many times the forests are replaced. More brings them closer to a long simulation, but takes
+            longer."""
+        graphics.set_message("Growing Ancient Forests . . .")
+        Forest.prepare_map(self)
+        tiles = np.argwhere(self.forest_growable).tolist()
+        random.shuffle(tiles)
+        for x, y in tiles:
+            if random.random() < Forest.planting_chance(self, x, y):
+                self.add_entity(Forest((x, y), self.get_biome(x, y)))
+
+        # Every forest here is in this one list, which add_entity and remove_entity keep up to date
+        forests = self.entities.get(Forest.tick_chance, [])
+        lives = {biome: Forest.sample_lives(biome) for biome in {forest.biome for forest in forests}}
+        # A forest tries to spread some number of times in its life and dies once, so this share of the events are deaths
+        death_chance = {biome: 1 / (1 + spreads) for biome, (moments, spreads) in lives.items()}
+        # Enough events for as many deaths as there are forests, for each generation
+        events = int(generations * sum(1 / death_chance[forest.biome] for forest in forests))
+        for event in range(events):
+            if event % 5000 == 0: graphics.update_with_loading_bar(event / events)
+            if not forests: break
+            forest = random.choice(forests)
+            if random.random() < death_chance[forest.biome]: self.remove_entity(forest)
+            else: forest.spread(self)
+
+        for forest in forests:
+            forest.level, forest.age, forest.lifetime, forest.spread_age = random.choice(lives[forest.biome][0])
+        graphics.update_with_loading_bar(1)
+
+    def settle_world(self, graphics, ticks):
+        """Run the simulation for a number of ticks behind the loading bar, before the world is shown.
+
+        populate_world already starts the forests close to a settled population, so this is only needed when something
+        it leaves out matters, such as rivers or the ocean changing how fast forests age."""
+        if ticks <= 0: return
+        graphics.set_message("Growing Ancient Forests . . .")
+        for tick in range(ticks):
+            # Updating the loading bar also keeps the window responding, but it's too slow to do every tick
+            if tick % 250 == 0: graphics.update_with_loading_bar(tick / ticks)
+            self.tick_entities()
+        graphics.update_with_loading_bar(1)
 
     def generate_world(self, graphics):
         self.generator.loading_bar = lambda completed: graphics.update_with_loading_bar(completed)

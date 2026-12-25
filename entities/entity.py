@@ -25,6 +25,14 @@ class Entity:
         map.add_entity refuses entities that overlap one already there. Only entities in the same chunk are checked."""
         return False
 
+    def on_add(self, map):
+        """Called by map.add_entity once the entity is on the map, for entities that keep extra records there."""
+        pass
+
+    def on_remove(self, map):
+        """Called by map.remove_entity once the entity is off the map."""
+        pass
+
     def tick(self, map):
         """How the entity updates. It is called on a tick_chance share of the simulation ticks, picked at random.
         Entities that change over time override this."""
