@@ -1,0 +1,3 @@
+# Python bytecode, regenerated whenever the game runs
+__pycache__/
+*.pyc
