@@ -286,20 +286,12 @@ class Forest(Entity):
     def is_valid_location(self, map):
         return self.is_valid_biome(map.get_biome(self.position.x, self.position.y))
 
-    def overlaps(self, other):
-        return isinstance(other, Forest) and other.position == self.position
-
     def on_add(self, map):
         x, y = int(self.position.x), int(self.position.y)
         map.forest_grid[x, y] = self.biome + 1
         map.forests_nearby[self.crowding_area(map, x, y)] += 1
         if map.forest_room is None: Forest.prepare_map(map)
-        # Leave out the extra trees that would stand somewhere trees can't grow, such as in a river
-        self.outer_trees = tuple((level, spot, flipped) for level, spot, flipped in OUTER_LAYOUTS[self.layout]
-                                 if map.forest_growable[map.ix(x + math.floor(spot[0])), map.iy(y + math.floor(spot[1]))])
-        # Forests with the same key look the same at the same level. It is an index, because looking up a number is faster
-        look = (self.biome, self.layout, self.outer_trees)
-        self.look = Forest.looks.setdefault(look, len(Forest.looks))
+        self.update_outer_trees(map)
         # Work out the forest's own chances from the water around it
         self.river_distance, self.ocean_distance = float(map.river_distance[x, y]), float(map.ocean_distance[x, y])
         self.river_effect = float(water_effect(self.river_distance))
@@ -308,6 +300,16 @@ class Forest(Entity):
         lifetime_mod = scaled(RIVER_LIFETIME_MOD, self.river_effect) * scaled(OCEAN_LIFETIME_MOD, self.ocean_effect)
         self.age_chance = AGE_CHANCE * age_mod
         self.lifetime_chance = AGE_CHANCE * LIFETIME_CHANCE * lifetime_mod
+
+    def update_outer_trees(self, map):
+        """Work out which extra trees have ground to stand on, and with that, how the forest looks."""
+        x, y = int(self.position.x), int(self.position.y)
+        # Leave out the extra trees that would stand somewhere trees can't grow, such as in a river
+        self.outer_trees = tuple((level, spot, flipped) for level, spot, flipped in OUTER_LAYOUTS[self.layout]
+                                 if map.forest_growable[map.ix(x + math.floor(spot[0])), map.iy(y + math.floor(spot[1]))])
+        # Forests with the same key look the same at the same level. It is an index, because looking up a number is faster
+        look = (self.biome, self.layout, self.outer_trees)
+        self.look = Forest.looks.setdefault(look, len(Forest.looks))
 
     def on_remove(self, map):
         x, y = int(self.position.x), int(self.position.y)
@@ -424,13 +426,14 @@ class Forest(Entity):
     @staticmethod
     def prepare_map(map):
         """Work out which tiles forests can grow on, for every tile how many of those are within CROWDED_DISTANCE of it,
-        and which tiles are close to a river or the ocean, wrapping around the map. The terrain doesn't change, so this
-        only happens once per map."""
+        and which tiles are close to a river or the ocean, wrapping around the map. The terrain doesn't
+        change, so this only happens once per map. update_tile keeps it right when rocks are added or removed later."""
         tiles = np.asarray(map.tile)
         biomes = cfg.get_biome(tiles)
         heights = np.where(tiles < cfg.beach + cfg.biome_slice, tiles, (tiles - cfg.beach) % cfg.biome_slice + cfg.beach)
-        # The same rules as is_valid_biome and is_valid_height, for the whole map at once
-        map.forest_growable = (biomes >= 0) & (biomes < FOREST_BIOMES) & (heights >= cfg.lowlands) & (heights < cfg.mountains)
+        # The same rules as is_valid_biome and is_valid_height, for the whole map at once. Tiles with rocks are taken
+        map.forest_growable = ((biomes >= 0) & (biomes < FOREST_BIOMES) & (heights >= cfg.lowlands) & (heights < cfg.mountains)
+                               & ~map.rock_grid)
         # Add up the circle around each tile, one offset at a time. Rolling by -offset brings the tile that far away
         # onto each tile
         growable = map.forest_growable.astype(np.int32)
@@ -453,6 +456,20 @@ class Forest(Entity):
                                           np.minimum(map.ocean_distance, distance), map.ocean_distance)
         map.density_mod = (scaled(RIVER_DENSITY_MOD, water_effect(map.river_distance))
                            * scaled(OCEAN_DENSITY_MOD, water_effect(map.ocean_distance)))
+
+    @staticmethod
+    def update_tile(map, x, y):
+        """Update what prepare_map worked out for a tile after a rock was put on it or taken off it, so that forests can
+        grow there again once it is free. Forests next to it also get or lose the extra trees they have on it."""
+        # Before prepare_map there is nothing to update
+        if map.forest_room is None: return
+        growable = Forest.is_valid_biome(map.get_biome(x, y)) and Forest.is_valid_height(map.r((x, y))) and not map.rock_grid[x, y]
+        if growable == map.forest_growable[x, y]: return
+        map.forest_growable[x, y] = growable
+        map.forest_room[Forest.crowding_area(map, x, y)] += 1 if growable else -1
+        for dx, dy in itertools.product((-1, 0, 1), repeat=2):
+            for entity in map.entities_on_tile(x + dx, y + dy):
+                if isinstance(entity, Forest): entity.update_outer_trees(map)
 
     def trees(self):
         """The (size, spot, flipped) of every tree drawn at the current level. Spots outside of 0 to 1 are on neighboring tiles."""

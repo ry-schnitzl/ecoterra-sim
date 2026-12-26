@@ -48,6 +48,9 @@ class Species:
     rotates: bool = False
     # How big its sprites are drawn, compared to SPRITE_TILES
     sprite_scale: float = 1.0
+    # It is only drawn when each tile is at least this many pixels wide, for things too small to make out from farther away.
+    # Nothing is drawn below GraphicData.entity_min_scale, so lower numbers than that change nothing
+    min_scale: float = 0
     # The sprites drawn at each level, and how far apart they are kept, as a share of their width. This also counts between
     # neighboring tiles. With None, they can grow in front of each other
     sprites_at_level: tuple = FEW
@@ -111,11 +114,14 @@ EDGE_DISTANCE = 3
 RIVER_MOUNTAIN_QUALITY = 0.2
 RIVER_PEAK_QUALITY = 0.08
 
+# Shellfish are half as big as the rest, so they only appear when tiles are twice as wide as GraphicData.entity_min_scale
+SHELL_MIN_SCALE = 20
+
 SPECIES = [
     # High ocean tiles: shellfish and sea grass
-    Species("white_clam", STILL, 2, 0, rotates=True, sprite_scale=0.5, depth=(27, 31), river_quality=0.9, crowded_density=0.25),
-    Species("brown_oyster", STILL, 2, 2, rotates=True, sprite_scale=0.5, depth=(26, 31), river_quality=0.9, lifetime=120),
-    Species("black_mussel", STILL, 2, 4, rotates=True, sprite_scale=0.5, depth=(23, 31), river_quality=0.9, crowded_density=0.35, spread_distance=5),
+    Species("white_clam", STILL, 2, 0, rotates=True, sprite_scale=0.5, min_scale=SHELL_MIN_SCALE, depth=(27, 31), river_quality=0.9, crowded_density=0.25),
+    Species("brown_oyster", STILL, 2, 2, rotates=True, sprite_scale=0.5, min_scale=SHELL_MIN_SCALE, depth=(26, 31), river_quality=0.9, lifetime=120),
+    Species("black_mussel", STILL, 2, 4, rotates=True, sprite_scale=0.5, min_scale=SHELL_MIN_SCALE, depth=(23, 31), river_quality=0.9, crowded_density=0.35, spread_distance=5),
     Species("light_sea_grass", ANIMATED, 0, 14, 32, sprites_at_level=MANY, sprite_gap=None, depth=(25, 30), river_quality=0.9, age_to_grow=70, lifetime=85, crowded_density=0.4),
     Species("green_sea_grass", ANIMATED, 0, 10, 32, sprites_at_level=MANY, sprite_gap=None, depth=(24, 29), river_quality=0.9, age_to_grow=80, lifetime=90, crowded_density=0.4),
     Species("dark_sea_grass", ANIMATED, 0, 12, 32, sprites_at_level=MANY, sprite_gap=None, depth=(22, 27), river_quality=0.9, age_to_grow=80, lifetime=90, crowded_density=0.4),
@@ -311,7 +317,8 @@ class OceanHabitat:
     room: how many tiles within its crowded_distance each species can live on.
     tiles: for each species, a list of all the (x, y) it can live on.
     river, shore: how strongly a river or the shore affects each tile, from 0 to 1.
-    density: the crowded_density of each species on each tile, with the effects of rivers and the shore."""
+    density: the crowded_density of each species on each tile, with the effects of rivers and the shore.
+    covered: for each (x, y) with a rock on it, the quality it would have for every species without the rock."""
 
     def __init__(self, map):
         tiles = np.asarray(map.tile)
@@ -352,6 +359,31 @@ class OceanHabitat:
                 self.room[index] += np.roll(livable, (-dx, -dy), axis=(0, 1))
             self.density[index] = (species.crowded_density * scaled(species.river_density_mod, self.river)
                                    * scaled(species.shore_density_mod, self.shore))
+
+        # Nothing can live on the tiles that rocks take up
+        self.covered = {}
+        for x, y in np.argwhere(map.rock_grid).tolist(): self.cover_tile(x, y)
+
+    def cover_tile(self, x, y):
+        """Make a tile unusable, because there is a rock on it now."""
+        self.covered[x, y] = self.quality[:, x, y].copy()
+        for index in np.flatnonzero(self.quality[:, x, y] > 0).tolist():
+            self.tiles[index].remove([x, y])
+            self.room[self.area(index, x, y)] -= 1
+        self.quality[:, x, y] = 0
+
+    def uncover_tile(self, x, y):
+        """Make a tile as good as it was before there was a rock on it."""
+        self.quality[:, x, y] = self.covered.pop((x, y))
+        for index in np.flatnonzero(self.quality[:, x, y] > 0).tolist():
+            self.tiles[index].append([x, y])
+            self.room[self.area(index, x, y)] += 1
+
+    def area(self, index, x, y):
+        """The tiles within a species' crowded_distance of a tile, wrapping around the map, for indexing the arrays."""
+        dx, dy = circle_offsets(SPECIES[index].crowded_distance)
+        width, height = self.grid.shape
+        return index, (x + dx) % width, (y + dy) % height
 
     @staticmethod
     def patches(noise, area, coverage):
@@ -429,13 +461,9 @@ class SessileOceanLife(Entity):
     def is_valid_location(self, map):
         return self.habitat(map).quality[self.index, int(self.position.x), int(self.position.y)] > 0
 
-    def overlaps(self, other):
-        return isinstance(other, SessileOceanLife) and other.position == self.position
-
     def crowding_area(self, map):
         """The tiles within crowded_distance, wrapping around the map, for indexing the habitat's arrays."""
-        dx, dy = circle_offsets(self.species.crowded_distance)
-        return self.index, (int(self.position.x) + dx) % int(map.dim.x), (int(self.position.y) + dy) % int(map.dim.y)
+        return self.habitat(map).area(self.index, int(self.position.x), int(self.position.y))
 
     def on_add(self, map):
         habitat = self.habitat(map)
@@ -597,6 +625,7 @@ class SessileOceanLife(Entity):
     def images(self, graphics, offset=Vector2(0, 0)):
         cls = SessileOceanLife
         scale = graphics.scale
+        if scale < self.species.min_scale: return []
         if scale != cls.scaled_zoom or cls.scaled_pixels > MAX_SCALED_PIXELS:
             # The zoom can change every frame, so only the pictures for the latest one are kept
             cls.scaled_pictures = {}

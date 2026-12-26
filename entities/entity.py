@@ -25,9 +25,10 @@ class Entity:
         return True
 
     def overlaps(self, other):
-        """Whether the entity can't share the map with another entity, such as two forests on the same tile.
+        """Whether the entity can't share the map with another entity. Only one entity of any type fits on a tile.
         map.add_entity refuses entities that overlap one already there. Only entities in the same chunk are checked."""
-        return False
+        mine, others = self.position, other.position
+        return int(mine.x) == int(others.x) and int(mine.y) == int(others.y)
 
     def on_add(self, map):
         """Called by map.add_entity once the entity is on the map, for entities that keep extra records there."""

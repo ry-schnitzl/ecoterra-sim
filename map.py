@@ -5,6 +5,7 @@ import numpy as np
 
 import cfg
 from entities.forest import Forest
+from entities.rock import Rock
 from entities.sessile_ocean_life import SessileOceanLife
 from terrain_generation import TerrainGenerator
 from pygame import Vector2
@@ -14,7 +15,7 @@ from cfg import *
 
 # What map.add_entity returns instead of the entity when it can't be added
 ADD_INVALID_LOCATION = 1  # The entity isn't allowed to be there, such as a forest in the sea
-ADD_OCCUPIED = 2  # Another entity is already in the way, such as a forest on the same tile
+ADD_OCCUPIED = 2  # Another entity is already in the way, since only one fits on a tile
 
 
 class MapData:
@@ -63,6 +64,10 @@ class MapData:
         # forests_nearby holds how many forests are in the square around each tile that forests check for crowding
         self.forest_grid = np.zeros((int(self.dim.x), int(self.dim.y)), dtype=np.int8)
         self.forests_nearby = np.zeros((int(self.dim.x), int(self.dim.y)), dtype=np.int32)
+        # Which tiles have any entity on them
+        self.occupied = np.zeros((int(self.dim.x), int(self.dim.y)), dtype=bool)
+        # Which tiles have rocks, so that nothing else is put there
+        self.rock_grid = np.zeros((int(self.dim.x), int(self.dim.y)), dtype=bool)
         # Which tiles forests can grow on, how many of those are in the circle around each tile, and how far each tile
         # is from the nearest river and ocean tile. The terrain is generated after the chunks are made, so forests work these out
         # the first time they need them
@@ -90,6 +95,7 @@ class MapData:
         chunk = self.get_chunk(entity.position)
         if any(entity.overlaps(other) for other in chunk): return ADD_OCCUPIED
         chunk.append(entity)
+        self.occupied[int(entity.position.x), int(entity.position.y)] = True
         group = self.entities.setdefault(entity.tick_chance, [])
         # Remember where the entity is in its group, so it can be removed without searching for it
         entity.group_index = len(group)
@@ -100,6 +106,7 @@ class MapData:
     def remove_entity(self, entity):
         """Take an entity off the map."""
         self.get_chunk(entity.position).remove(entity)
+        self.occupied[int(entity.position.x), int(entity.position.y)] = False
         # Move the last entity of the group into the removed one's place, which is much faster than shifting the
         # whole list. The order of a group doesn't matter, because entities are picked from it at random
         group = self.entities[entity.tick_chance]
@@ -154,15 +161,20 @@ class MapData:
                     yield entity, Vector2(offset_x, offset_y)
 
     def populate_world(self, graphics, generations=2):
-        """Fill a new world with forests that are already close to how they end up after a long simulation: clumped
-        together, denser along rivers, sparser along the ocean, and a mix of ages.
+        """Fill a new world with rocks, forests and ocean life. The forests are already close to how they end up after a
+        long simulation: clumped together, denser along rivers, sparser along the ocean, and a mix of ages.
 
-        First, forests are planted on the tiles they can grow on, in a random order, each with the planting chance of
+        After the rocks, forests are planted on the tiles they can grow on, in a random order, each with the planting chance of
         its tile. Then random forests spread or die until they have been replaced a number of times, as often as they
         would in the simulation, but without waiting for them to age. Last, each gets a random moment of life.
 
         generations: how many times the forests are replaced. More brings them closer to a long simulation, but takes
             longer."""
+        # Rocks come first, because forests and ocean life can't live on the tiles that rocks take up
+        graphics.set_message("Scattering Rocks . . .")
+        Rock.populate(self)
+        graphics.update_with_loading_bar(1)
+
         graphics.set_message("Growing Ancient Forests . . .")
         Forest.prepare_map(self)
         tiles = np.argwhere(self.forest_growable).tolist()
