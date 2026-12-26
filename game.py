@@ -7,6 +7,7 @@ from cfg import get_biome
 
 from map import MapData
 from graphics import GraphicData
+from menu import StartMenu
 from simulation import SimulationData
 from stats_window import StatsWindow
 
@@ -34,21 +35,32 @@ class ImperialGame:
         self.map = MapData()
         self.sim = SimulationData()
         self.graphics = GraphicData(width, height, self.get_window_focus, ups / fps)
-        # The window that charts the forests. It opens once the world is generated
+        # The window that charts the forests. It opens once the world is generated, if it was chosen in the start menu.
+        # While it is None, no data is gathered for it
+        self.open_stats = False
         self.stats = None
 
     def use_standard_settings(self):
         self.graphics.use_color_scheme_biomes()
         self.map.set_map_size(400, 400)
 
+    def show_start_menu(self):
+        """Let the player choose the options for the game. Closing the window here closes the game."""
+        menu = StartMenu(self.graphics)
+        if not menu.run():
+            pygame.quit()
+            sys.exit()
+        self.open_stats = menu.open_stats
+
     def generate_new_world(self):
         self.map.generate_world(self.graphics)
         self.map.populate_world(self.graphics)
         self.map.settle_world(self.graphics, SETTLE_TICKS)
 
-        self.stats = StatsWindow(self.graphics.theme())
-        self.stats.send_world(self.map)
-        self.stats.update(self.sim.ticks, self.map, force=True)
+        if self.open_stats:
+            self.stats = StatsWindow(self.graphics.theme())
+            self.stats.send_world(self.map)
+            self.stats.update(self.sim.ticks, self.map, force=True)
 
     def draw(self):
         self.graphics.draw_regions(self, self.map)

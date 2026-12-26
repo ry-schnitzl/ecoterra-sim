@@ -249,16 +249,19 @@ class GraphicData:
     def draw_entities(self, map):
         """Draw every entity that can be seen, if the view is zoomed in far enough."""
         if self.scale < self.entity_min_scale or not self.region_prepared: return
-        # One extra tile on each side catches the trees that hang over from just outside the screen
-        left, top = math.floor(self.origin.x) - 1, math.floor(self.origin.y) - 1
-        right = math.floor(self.origin.x + self.screen.get_width() / self.scale) + 1
-        bottom = math.floor(self.origin.y + self.screen.get_height() / self.scale) + 1
-        visible = [(entity, offset) for entity, offset in map.entities_in_area(left, top, right, bottom)
-                   if left <= entity.position.x + offset.x <= right and top <= entity.position.y + offset.y <= bottom]
-        # Draw from the top of the screen down, so that lower entities are in front of the ones behind them
-        visible.sort(key=lambda found: found[0].position.y + found[1].y)
-        for entity, offset in visible:
-            entity.display(self, offset)
+        # Two extra tiles on each side catch the trees that hang over from just outside the screen, including the ones
+        # that forests have on their neighboring tiles
+        left, top = math.floor(self.origin.x) - 2, math.floor(self.origin.y) - 2
+        right = math.floor(self.origin.x + self.screen.get_width() / self.scale) + 2
+        bottom = math.floor(self.origin.y + self.screen.get_height() / self.scale) + 2
+        images = []
+        for entity, offset in map.entities_in_area(left, top, right, bottom):
+            if left <= entity.position.x + offset.x <= right and top <= entity.position.y + offset.y <= bottom:
+                images.extend(entity.images(self, offset))
+        # Draw from the top of the screen down, so that lower images are in front of the ones behind them
+        # and from left to right, so that the order of neighbors never changes
+        images.sort(key=lambda image: (image[0], image[2][0]))
+        self.screen.blits([(image, position) for _, image, position in images], doreturn=False)
 
     def draw_mouse_info(self, map):
         pos_pix = mouse.get_pos()

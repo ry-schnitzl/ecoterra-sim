@@ -38,12 +38,14 @@ class Entity:
         Entities that change over time override this."""
         pass
 
-    def display(self, graphics, offset=Vector2(0, 0)):
-        """Draw the entity on the screen. Entities that can be seen override this.
+    def images(self, graphics, offset=Vector2(0, 0)):
+        """The images to draw for the entity, as a list of (base, image, position). base is how far down the screen the
+        image belongs: images with a lower base are drawn in front.
+        position is the pixel of the image's top left corner. Entities that can be seen override this.
 
         offset: added to the entity's position before drawing. The map wraps around, so the same entity can be
             drawn one map width or height away from its stored position."""
-        pass
+        return []
 
     def screen_position(self, graphics, offset=Vector2(0, 0)):
         """The pixel on the screen where the entity's position is, with the offset added."""

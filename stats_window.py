@@ -71,6 +71,9 @@ class StatsWindow:
     def __init__(self, theme):
         """theme: the colors and font of the loading bar, from GraphicData.theme()."""
         self.queue = multiprocessing.Queue(maxsize=64)
+        # Python normally waits when the game exits until everything in the queue has been received. Once the stats
+        # window is closed no one receives it, so the game would never finish closing. Unsent summaries can be lost
+        self.queue.cancel_join_thread()
         self.process = multiprocessing.Process(target=run_window, args=(self.queue, theme), daemon=True)
         self.process.start()
         self.cell = 1
@@ -86,6 +89,8 @@ class StatsWindow:
     def update(self, tick, map, force=False):
         """Send a summary of the forests every SAMPLE_EVERY ticks, or right away if force is set."""
         if tick % SAMPLE_EVERY and not force: return
+        # The game keeps running without the stats window, so don't work out summaries that no one will see
+        if not self.process.is_alive(): return
         grid = map.forest_grid
         counts = np.bincount(grid.ravel(), minlength=FOREST_BIOMES + 1)[1:FOREST_BIOMES + 1]
         # How many forests are at each level. Levels change inside the forests, so they are counted here

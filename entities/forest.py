@@ -6,7 +6,7 @@ import random
 
 import numpy as np
 
-from pygame import Vector2, image, transform
+from pygame import SRCALPHA, Surface, Vector2, image, transform
 
 import cfg
 from entities.entity import Entity
@@ -23,6 +23,9 @@ TREES_AT_LEVEL = [
 ]
 MAX_LEVEL = len(TREES_AT_LEVEL)
 MAX_TREES = max(len(trees) for trees in TREES_AT_LEVEL)
+# The fewest and most extra small trees that stand on the neighboring tiles at each level, from level 1 to level 5.
+# These are only drawn: they don't take up the neighboring tile or change how forests grow and spread
+OUTER_TREES_AT_LEVEL = [(0, 0), (0, 0), (1, 2), (2, 3), (3, 4)]
 
 # Each tick, a forest has an AGE_CHANCE of getting older, towards growing a level and towards spreading a new forest
 # nearby, each with its own counter that goes back to 0 when it happens. It also has AGE_CHANCE * LIFETIME_CHANCE of
@@ -61,10 +64,10 @@ assert all(len(base) == FOREST_BIOMES for base in (AGE_TO_GROW, AGE_TO_SPREAD, L
 assert all(len(mod) == MAX_LEVEL for mod in (GROW_LVL_MOD, SPREAD_LVL_MOD, LIFETIME_LVL_MOD)), "Every level needs modifiers"
 assert GROW_LVL_MOD[-1] == inf, "The top level can't grow"
 # How far away a forest can spread a new one, in tiles in any direction
-SPREAD_DISTANCE = 5
+SPREAD_DISTANCE = 6
 # How much more likely closer tiles are to get the new forest. Each tile's chance of being tried first is
 # 1 / distance ** SPREAD_FALLOFF, so 0 makes every tile in reach equally likely
-SPREAD_FALLOFF = 3
+SPREAD_FALLOFF = 3.5
 # The more crowded the tiles around a spot are, the less likely a new forest is to be planted there. The chance falls
 # evenly from 100% where none of the tiles around it that can grow trees have a forest, to 0% where CROWDED_DENSITY of
 # them do. A gradual chance instead of a hard cutoff keeps forests from settling into stripes over many generations.
@@ -84,10 +87,21 @@ SPRITE_SIZE = 16
 
 # How many tiles wide a tree sprite is drawn. The trees only fill part of their sprite, so 1 lets them fit in a tile
 TREE_SPRITE_TILES = 1.5
+# How many pixels wide a tile is in the forest pictures, before they are scaled to the zoom. This keeps the tree sprites
+# at their original size
+PICTURE_TILE = SPRITE_SIZE / TREE_SPRITE_TILES
+# The most pixels of scaled forest pictures to keep. A full screen only needs a fraction of this at any zoom
+MAX_SCALED_PIXELS = 20_000_000
 # Where the base of a tree's trunk can be placed within its tile, as fractions of the tile.
 # The top of the tile is left out, so the trees stay mostly inside their own tile
 SPOT_X_RANGE = (0.2, 0.8)
 SPOT_Y_RANGE = (0.35, 0.95)
+# Where the base of an extra tree's trunk can be, as fractions of the tile it belongs to: inside the outer ranges, but not
+# inside the inner ones. The trees rise up from their base, so they start lower below the tile than above it
+OUTER_X_RANGE, INNER_X_RANGE = (-0.55, 1.55), (-0.15, 1.15)
+OUTER_Y_RANGE, INNER_Y_RANGE = (-0.45, 1.65), (-0.05, 1.3)
+# How many random spots are tried for each extra tree. Fewer than for the main trees, so that they look more scattered
+OUTER_SPOT_CANDIDATES = 4
 # How many random spots are tried for each tree, keeping the one farthest from the others.
 # More makes the trees spread out more evenly, but also makes their layout less random
 SPOT_CANDIDATES = 30
@@ -123,11 +137,41 @@ def create_layouts(count=LAYOUT_COUNT):
     layouts = []
     for _ in range(count):
         spots = spread_spots(MAX_TREES, rng=rng)
-        layouts.append([sorted(zip(trees, spots), key=lambda tree: tree[1].y) for trees in TREES_AT_LEVEL])
+        spots = [(spot.x, spot.y) for spot in spots]
+        layouts.append([sorted(zip(trees, spots), key=lambda tree: tree[1][1]) for trees in TREES_AT_LEVEL])
+    return layouts
+
+
+def create_outer_layouts(count=LAYOUT_COUNT):
+    """Work out where the extra small trees around each tree layout go. The result has a list for every layout, with
+    the (level, spot) of each extra tree: the first level it is drawn at, and its place compared to the forest's tile.
+    Trees stay in place as a forest grows, and more are added around them.
+    They have their own random number generator, so they don't change the main layouts or world generation."""
+    rng = random.Random(1)
+
+    def random_spot():
+        while True:
+            spot = Vector2(rng.uniform(*OUTER_X_RANGE), rng.uniform(*OUTER_Y_RANGE))
+            if not (INNER_X_RANGE[0] < spot.x < INNER_X_RANGE[1] and INNER_Y_RANGE[0] < spot.y < INNER_Y_RANGE[1]):
+                return spot
+
+    layouts = []
+    for _ in range(count):
+        # Whether this layout has closer to the fewest or the most trees, at every level
+        fullness = rng.random()
+        trees = []
+        for level, (fewest, most) in enumerate(OUTER_TREES_AT_LEVEL, start=1):
+            while len(trees) < fewest + round(fullness * (most - fewest)):
+                options = [random_spot() for _ in range(OUTER_SPOT_CANDIDATES)]
+                # Like the main trees, each one goes on the option that is farthest from the others
+                spot = max(options, key=lambda option: min((option.distance_to(other) for _, other in trees), default=0))
+                trees.append((level, spot))
+        layouts.append([(level, (spot.x, spot.y)) for level, spot in trees])
     return layouts
 
 
 LAYOUTS = create_layouts()
+OUTER_LAYOUTS = create_outer_layouts()
 
 
 def water_effect(distance):
@@ -167,10 +211,16 @@ class Forest(Entity):
     # older, so each forest then rolls its own age_chance and lifetime_chance against it
     tick_chance = min(1.0, AGE_CHANCE * max(1, RIVER_AGE_MOD, OCEAN_AGE_MOD, RIVER_AGE_MOD * OCEAN_AGE_MOD))
 
-    # The tree sheet, cut into sprites, and those sprites scaled to the size they were last drawn at
+    # The tree sheet, cut into sprites
     sprites = None
-    scaled_sprites = {}
-    scaled_size = None
+    # The sprite map of whole forests: a picture with all of a forest's trees for each different looking forest, made the
+    # first time it is seen. looks numbers each combination of biome and trees. scaled_pictures has the same pictures at
+    # the zoom they were last drawn at
+    looks = {}
+    pictures = {}
+    scaled_pictures = {}
+    scaled_zoom = None
+    scaled_pixels = 0
 
     def __init__(self, position, biome, level=1, age=0, lifetime=0, spread_age=0, health=100):
         """position: the forest's tile. It is rounded down to whole numbers, because forests only sit on tiles.
@@ -202,6 +252,10 @@ class Forest(Entity):
 
         # Which of the precomputed tree layouts the forest uses. It stays the same as the forest grows
         self.layout = random.randrange(len(LAYOUTS))
+        # The (level, spot) of the extra small trees on neighboring tiles. Which ones have ground to stand on is worked
+        # out when the forest is added to the map
+        self.outer_trees = ()
+        self.look = None
 
     @property
     def level(self):
@@ -229,8 +283,14 @@ class Forest(Entity):
         x, y = int(self.position.x), int(self.position.y)
         map.forest_grid[x, y] = self.biome + 1
         map.forests_nearby[self.crowding_area(map, x, y)] += 1
-        # Work out the forest's own chances from the water around it
         if map.forest_room is None: Forest.prepare_map(map)
+        # Leave out the extra trees that would stand somewhere trees can't grow, such as in a river
+        self.outer_trees = tuple((level, spot) for level, spot in OUTER_LAYOUTS[self.layout]
+                                 if map.forest_growable[map.ix(x + math.floor(spot[0])), map.iy(y + math.floor(spot[1]))])
+        # Forests with the same key look the same at the same level. It is an index, because looking up a number is faster
+        look = (self.biome, self.layout, self.outer_trees)
+        self.look = Forest.looks.setdefault(look, len(Forest.looks))
+        # Work out the forest's own chances from the water around it
         self.river_distance, self.ocean_distance = float(map.river_distance[x, y]), float(map.ocean_distance[x, y])
         self.river_effect = float(water_effect(self.river_distance))
         self.ocean_effect = float(water_effect(self.ocean_distance))
@@ -385,32 +445,60 @@ class Forest(Entity):
                            * scaled(OCEAN_DENSITY_MOD, water_effect(map.ocean_distance)))
 
     def trees(self):
-        """The (size, spot) of every tree drawn at the current level, from the back of the tile to the front."""
-        return LAYOUTS[self.layout][self.level - 1]
+        """The (size, spot) of every tree drawn at the current level. Spots outside of 0 to 1 are on neighboring tiles."""
+        outer = [(SMALL, spot) for level, spot in self.outer_trees if level <= self.level]
+        return LAYOUTS[self.layout][self.level - 1] + outer
 
-    def display(self, graphics, offset=Vector2(0, 0)):
-        corner = self.screen_position(graphics, offset)
-        size = max(1, round(graphics.scale * TREE_SPRITE_TILES))
-        for tree_size, spot in self.trees():
-            sprite = Forest.get_sprite(self.biome, tree_size, size)
+    def images(self, graphics, offset=Vector2(0, 0)):
+        # This runs for every forest on the screen on every frame, so it uses plain numbers instead of vectors
+        scale = graphics.scale
+        if scale != Forest.scaled_zoom or Forest.scaled_pixels > MAX_SCALED_PIXELS:
+            # The zoom can change every frame, so only the pictures for the latest one are kept
+            Forest.scaled_pictures = {}
+            Forest.scaled_pixels = 0
+            Forest.scaled_zoom = scale
+        key = self.look * (MAX_LEVEL + 1) + self._level
+        found = Forest.scaled_pictures.get(key)
+        if found is None: found = self.scale_picture(key, scale)
+        picture, left, top = found
+        position, origin = self.position, graphics.origin
+        x = (position.x + offset.x - origin.x) * scale
+        y = (position.y + offset.y - origin.y) * scale
+        return [(y, picture, (x + left, y + top))]
+
+    def scale_picture(self, key, scale):
+        """Scale the forest's picture to the zoom and remember it. Returns (picture, left, top), where left and top are
+        how many pixels the picture's corner is from the corner of the forest's tile."""
+        if key not in Forest.pictures: Forest.pictures[key] = self.create_picture()
+        picture, left, top = Forest.pictures[key]
+        zoom = scale / PICTURE_TILE
+        size = max(1, round(picture.get_width() * zoom)), max(1, round(picture.get_height() * zoom))
+        found = transform.scale(picture, size), left * zoom, top * zoom
+        Forest.scaled_pictures[key] = found
+        Forest.scaled_pixels += size[0] * size[1]
+        return found
+
+    def create_picture(self):
+        """Draw all of the forest's trees into one picture, from back to front.
+        Returns (picture, left, top), where left and top are where its corner is compared to the forest's tile."""
+        Forest.load_sprites()
+        # Trees are drawn up to a sprite away from their spots, which can be on the neighboring tiles
+        margin = math.ceil(PICTURE_TILE) + SPRITE_SIZE
+        canvas = Surface((2 * margin + math.ceil(PICTURE_TILE),) * 2, SRCALPHA)
+        for tree_size, (x, y) in sorted(self.trees(), key=lambda tree: tree[1][1]):
             # The trunk's base is at the bottom middle of the sprite
-            base = corner + spot * graphics.scale
-            graphics.screen.blit(sprite, (base.x - size / 2, base.y - size))
+            corner = round(x * PICTURE_TILE - SPRITE_SIZE / 2), round(y * PICTURE_TILE - SPRITE_SIZE)
+            canvas.blit(Forest.sprites[self.biome][tree_size], (corner[0] + margin, corner[1] + margin))
+        # Cut off the empty edges, so there is less to draw
+        used = canvas.get_bounding_rect()
+        return canvas.subsurface(used).copy(), used.left - margin, used.top - margin
 
     @classmethod
-    def get_sprite(cls, biome, tree_size, size):
-        """The sprite for a biome's tree of the given size (SMALL, MEDIUM or LARGE), scaled to size pixels."""
-        if cls.sprites is None:
-            # Loaded on first use, because convert_alpha needs the window to be open
-            sheet = image.load(SPRITE_PATH).convert_alpha()
-            cls.sprites = [[sheet.subsurface((column * SPRITE_SIZE, row * SPRITE_SIZE, SPRITE_SIZE, SPRITE_SIZE))
-                            for row in range(sheet.get_height() // SPRITE_SIZE)]
-                           for column in range(sheet.get_width() // SPRITE_SIZE)]
-        # The zoom can change every frame, so only the sprites for the latest size are kept
-        if size != cls.scaled_size:
-            cls.scaled_sprites = {}
-            cls.scaled_size = size
-        key = (biome, tree_size)
-        if key not in cls.scaled_sprites:
-            cls.scaled_sprites[key] = transform.scale(cls.sprites[biome][tree_size], (size, size))
-        return cls.scaled_sprites[key]
+    def load_sprites(cls):
+        """Load the tree sheet and cut it up: sprites[biome][tree size]. This happens on first use, because
+        convert_alpha needs the window to be open."""
+        if cls.sprites is not None: return
+        sheet = image.load(SPRITE_PATH).convert_alpha()
+        cls.sprites = [[sheet.subsurface((column * SPRITE_SIZE, row * SPRITE_SIZE, SPRITE_SIZE, SPRITE_SIZE))
+                        for row in range(sheet.get_height() // SPRITE_SIZE)]
+                       for column in range(sheet.get_width() // SPRITE_SIZE)]
