@@ -1,0 +1,72 @@
+ART STYLE PROMPT
+Paste everything below the line, then fill in the request at the end.
+Reference: assets/rock.png is the target style. assets/rocks_bad_example.png is the same subject in the style to avoid.
+--------------------------------------------------------------------------------
+
+Create game sprites in the style of assets/rock.png. Look at that file enlarged before you start, and compare
+it with assets/rocks_bad_example.png, which has the same rocks in a hand-placed pixel-art style that is NOT wanted.
+
+THE LOOK
+Small, natural, realistic sprites. They should read as a real object photographed from far away and shrunk down, not as
+pixel art. Nothing should look designed, tidy or stamped out.
+
+SHAPE
+- Asymmetrical. Never mirror a shape or center its peak. Lean it, and put more of its mass on one side.
+- Build it from a few overlapping parts of unequal size, such as one main mass with one or two smaller ones against it.
+- Natural, jagged outlines with chips, notches and bumps of different sizes. No smooth domes, clean triangles or boxes.
+- Few straight lines. Edges, layers, columns and stripes should wobble, tilt, vary in thickness and end unevenly.
+- An uneven base on medium and large sprites: parts touch the ground and parts lift slightly. No ruler-flat bottom.
+- Each size is its own individual with its own shape, not a scaled copy. Smaller sizes have fewer, simpler details.
+- Match the irregularity to the subject: fractured and angular for stone, branching and drooping for plants, and so on.
+
+LIGHT AND SHADING
+- Light comes from the upper left and slightly in front. The upper left is lightest and the lower right is darkest.
+- Shade by the direction each surface faces, so that the object has visible volume and distinct planes.
+- Dark creases where parts meet or overlap, and soft darkening just above the ground.
+- No outlines, and no shadow cast on the ground.
+
+COLOR
+- Muted, earthy, natural colors. About five tones from dark to light for each material, blended smoothly between them.
+- Shadows are deep but not pure black, and highlights are pale but not pure white. Snow may be close to white.
+- Subtle, irregular mottling breaks up flat areas. No checkerboards, regular dots or high-contrast specks.
+- Coverings such as moss, snow or lichen settle on upward-facing surfaces, with ragged edges, and leave the lower sides
+  bare.
+
+EDGES
+- Soft, anti-aliased edges: outline pixels are partly transparent according to how much of the pixel is covered.
+- Still crisp enough to read at normal size. Not blurry, and no glow or halo in the edge color.
+
+FORMAT
+- RGBA PNG with a transparent background. 16x16 pixels per sprite unless the request says otherwise.
+- One column per variant and one row per size, with small at the top and large at the bottom. No gaps or labels.
+- Sprites are roughly centered in their cell and reach its bottom row. Nothing is cut off by the cell's edges.
+- For ground objects, use about 5, 8 to 9, and 12 to 14 pixels of width for small, medium and large. Tall subjects can
+  use nearly the full height.
+- Variants must be easy to tell apart by silhouette as well as by color.
+
+METHOD
+Do not place the final pixels by hand, because that is what causes the blocky look. Write a Python script (numpy and
+Pillow) that:
+1. Models each sprite at 24 times its final size, as a surface with a depth at every point. For stone, intersect random
+   planes to get chipped lumps and join several lumps. For other subjects, use whatever parts suit them, such as tapered
+   curved branches or clusters of leaves.
+2. Distorts the coordinates and the depth with layered noise. Size the noise in final pixels (roughly 1 to 4 pixels per
+   feature), because finer detail disappears when the sprite is shrunk.
+3. Lights it using the surface's direction, with light from about (-0.5, 0.7, 0.5) for x right, y up, z to the viewer.
+   Then adds the creases, ground darkening and mottling, and maps the brightness onto the material's tones.
+4. Shrinks it by averaging each block, weighting color by coverage so the edges get no halo. Then slightly sharpens the
+   transparency, for example alpha = clip((coverage - 0.08) / 0.8, 0, 1).
+5. Uses fixed random seeds, so the result can be reproduced and one sprite can be changed without changing the others.
+
+CHECK BEFORE FINISHING
+Enlarge the sheet about 12 times with nearest-neighbor scaling on a muted green background (110, 150, 90), next to
+assets/rock.png. Look at it and fix anything that is symmetrical, straight-edged, flat-bottomed, too dark to
+show its form, cut off, or hard to recognize. Try other seeds for weak sprites. Also check it at normal size.
+Save new work as a new file, and do not overwrite existing art unless asked.
+
+REQUEST
+Subject: [what to draw]
+Variants (columns): [list]
+Sizes (rows): [3: small, medium, large]
+Sprite size: [16x16]
+Save as: [assets/name.png]
