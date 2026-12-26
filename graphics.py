@@ -27,6 +27,11 @@ class GraphicData:
         self.allowed_scale_range = (1, 150)
         # Entities such as forests are only drawn when each tile is at least this many pixels wide
         self.entity_min_scale = 8
+        # The tile under the mouse is tinted with the first color, and outlined with the second when tiles are at least
+        # highlight_outline_scale pixels wide. The last number of each is how solid it is, from 0 to 255
+        self.highlight_fill = (255, 255, 255, 70)
+        self.highlight_outline = (255, 255, 255, 170)
+        self.highlight_outline_scale = 8
 
         self.loading_bar_rect = (100, 600, 500, 50)
         self.loading_bar_fill = 0
@@ -246,6 +251,36 @@ class GraphicData:
                 self.create_region_cache_topography(map)
             self.region_prepared = True
 
+    def tile_edge(self, tile, origin):
+        """The pixel where a column or row of tiles starts on the screen. origin is self.origin.x or self.origin.y.
+        This follows the rounding in draw_regions, so that it lines up with the terrain at any zoom."""
+        region, inside = divmod(tile, self.region_size)
+        region_pixels = int(self.region_size * self.scale + 1)
+        # The first pixel that shows this tile when its region is stretched, rounded up
+        return int((region * self.region_size - origin) * self.scale) - (-inside * region_pixels // self.region_size)
+
+    def mouse_position(self):
+        """Where the mouse is on the map, in tiles. It isn't wrapped around the map."""
+        x, y = mouse.get_pos()
+        return x / self.scale + self.origin.x, y / self.scale + self.origin.y
+
+    def hovered_tile(self):
+        """The column and row of the tile under the mouse. They aren't wrapped around the map."""
+        x, y = self.mouse_position()
+        return math.floor(x), math.floor(y)
+
+    def draw_highlight(self):
+        """Highlight the tile under the mouse. Entities are drawn after this, so that they are in front of it."""
+        if not self.region_prepared or not mouse.get_focused(): return
+        column, row = self.hovered_tile()
+        left, top = self.tile_edge(column, self.origin.x), self.tile_edge(row, self.origin.y)
+        size = (max(1, self.tile_edge(column + 1, self.origin.x) - left), max(1, self.tile_edge(row + 1, self.origin.y) - top))
+        highlight = Surface(size, SRCALPHA)
+        highlight.fill(self.highlight_fill)
+        if self.scale >= self.highlight_outline_scale:
+            draw.rect(highlight, self.highlight_outline, highlight.get_rect(), max(1, round(self.scale / 30)))
+        self.screen.blit(highlight, (left, top))
+
     def draw_entities(self, map):
         """Draw every entity that can be seen, if the view is zoomed in far enough."""
         if self.scale < self.entity_min_scale or not self.region_prepared: return
@@ -264,14 +299,22 @@ class GraphicData:
         self.screen.blits([(image, position) for _, image, position in images], doreturn=False)
 
     def draw_mouse_info(self, map):
-        pos_pix = mouse.get_pos()
-        pos_sim = (round(pos_pix[0] / self.scale + self.origin.x, 1), round(pos_pix[1] / self.scale + self.origin.y, 1))
+        """Write the mouse's position and what is on the tile under it in the corner of the screen."""
+        x, y = self.mouse_position()
+        tile = self.hovered_tile()
+        # Rounded down, so that the position is never past the edge of the tile
+        position = (math.floor(x * 10) / 10, math.floor(y * 10) / 10)
+        value = map.r(tile)
+        lines = [f"{position} {cfg.biome_name[get_biome(value)]}<{get_height(value)}>"]
+        # Any entities go on their own lines above
+        lines += [entity.description() for entity in map.entities_on_tile(*tile)]
 
         font = SysFont('Arial', 10)
-        biome = get_biome(map.r(pos_sim))
-        height = get_height(map.r(pos_sim))
-        text = font.render(f"{pos_sim} {cfg.biome_name[biome]}<{height}>", 1, cfg.WHITE)
-        self.screen.blit(text, (self.screen.get_width() - 150, self.screen.get_height() - 20))
+        texts = [font.render(line, 1, cfg.WHITE) for line in lines]
+        # Long lines move the text to the left, so that they fit on the screen
+        left = self.screen.get_width() - max(150, max(text.get_width() for text in texts) + 10)
+        for index, text in enumerate(texts):
+            self.screen.blit(text, (left, self.screen.get_height() - 20 - index * font.get_linesize()))
 
     def view_translate(self, delta):
         self.origin.x -= delta[0] / self.scale

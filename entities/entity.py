@@ -15,6 +15,10 @@ class Entity:
         self.id = Entity.next_id
         Entity.next_id += 1
 
+    def description(self):
+        """What the entity is, for showing to the player. Entities with more to tell override this."""
+        return type(self).__name__
+
     def is_valid_location(self, map):
         """Whether the entity is allowed to be where it is on the map. map.add_entity refuses entities where this is
         False. Entities that can only live in some places override this."""

@@ -5,6 +5,7 @@ import numpy as np
 
 import cfg
 from entities.forest import Forest
+from entities.sessile_ocean_life import SessileOceanLife
 from terrain_generation import TerrainGenerator
 from pygame import Vector2
 from terrain_generation import Simplex2D
@@ -71,6 +72,8 @@ class MapData:
         self.ocean_distance = None
         # How much the water around each tile raises or lowers the density at which forests stop being planted there
         self.density_mod = None
+        # The same kinds of records for ocean life, which also makes them the first time it needs them
+        self.ocean_habitat = None
 
     def get_chunk(self, pos):
         """The list of entities in the chunk that holds a position, wrapping around the map."""
@@ -122,6 +125,11 @@ class MapData:
             else: chosen = random.sample(group, random.binomialvariate(len(group), chance))
             for entity in chosen:
                 entity.tick(self)
+
+    def entities_on_tile(self, x, y):
+        """Every entity on a tile, which may be past the edges of the map."""
+        x, y = self.ix(x), self.iy(y)
+        return [entity for entity in self.get_chunk((x, y)) if int(entity.position.x) == x and int(entity.position.y) == y]
 
     def entities_in_area(self, left, top, right, bottom):
         """Find the entities in the chunks that overlap an area of tiles, which may reach past the edges of the map.
@@ -180,6 +188,9 @@ class MapData:
         for forest in forests:
             forest.level, forest.age, forest.lifetime, forest.spread_age = random.choice(lives[forest.biome][0])
         graphics.update_with_loading_bar(1)
+
+        graphics.set_message("Seeding the Sea Floor . . .")
+        SessileOceanLife.populate(self, graphics)
 
     def settle_world(self, graphics, ticks):
         """Run the simulation for a number of ticks behind the loading bar, before the world is shown.

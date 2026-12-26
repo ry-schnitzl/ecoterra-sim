@@ -128,26 +128,30 @@ def spread_spots(count, candidates=SPOT_CANDIDATES, rng=random):
 
 
 def create_layouts(count=LAYOUT_COUNT):
-    """Work out count tree layouts. layouts[layout][level - 1] is the (size, spot) of every tree drawn at that level,
-    already sorted from the back of the tile to the front. All the levels of a layout share the same spots,
+    """Work out count tree layouts. layouts[layout][level - 1] is the (size, spot, flipped) of every tree drawn at that
+    level, where flipped trees are mirrored from left to right. They are already sorted from the back of the tile to the front. All the levels of a layout share the same spots,
     so the trees don't jump around when a forest grows.
     The layouts use their own random number generator, so they are the same every game and don't use up the
     random numbers that world generation relies on."""
     rng = random.Random(0)
+    flip_rng = random.Random(3)
     layouts = []
     for _ in range(count):
         spots = spread_spots(MAX_TREES, rng=rng)
         spots = [(spot.x, spot.y) for spot in spots]
-        layouts.append([sorted(zip(trees, spots), key=lambda tree: tree[1][1]) for trees in TREES_AT_LEVEL])
+        flips = [flip_rng.random() < 0.5 for _ in spots]
+        layouts.append([sorted(zip(trees, spots, flips), key=lambda tree: tree[1][1]) for trees in TREES_AT_LEVEL])
     return layouts
 
 
 def create_outer_layouts(count=LAYOUT_COUNT):
     """Work out where the extra small trees around each tree layout go. The result has a list for every layout, with
-    the (level, spot) of each extra tree: the first level it is drawn at, and its place compared to the forest's tile.
+    the (level, spot, flipped) of each extra tree: the first level it is drawn at, its place compared to the forest's
+    tile, and whether it is mirrored.
     Trees stay in place as a forest grows, and more are added around them.
     They have their own random number generator, so they don't change the main layouts or world generation."""
     rng = random.Random(1)
+    flip_rng = random.Random(4)
 
     def random_spot():
         while True:
@@ -166,7 +170,7 @@ def create_outer_layouts(count=LAYOUT_COUNT):
                 # Like the main trees, each one goes on the option that is farthest from the others
                 spot = max(options, key=lambda option: min((option.distance_to(other) for _, other in trees), default=0))
                 trees.append((level, spot))
-        layouts.append([(level, (spot.x, spot.y)) for level, spot in trees])
+        layouts.append([(level, (spot.x, spot.y), flip_rng.random() < 0.5) for level, spot in trees])
     return layouts
 
 
@@ -252,7 +256,7 @@ class Forest(Entity):
 
         # Which of the precomputed tree layouts the forest uses. It stays the same as the forest grows
         self.layout = random.randrange(len(LAYOUTS))
-        # The (level, spot) of the extra small trees on neighboring tiles. Which ones have ground to stand on is worked
+        # The (level, spot, flipped) of the extra small trees on neighboring tiles. Which ones have ground to stand on is worked
         # out when the forest is added to the map
         self.outer_trees = ()
         self.look = None
@@ -264,6 +268,12 @@ class Forest(Entity):
     @level.setter
     def level(self, level):
         self._level = max(1, min(MAX_LEVEL, int(level)))
+
+    def description(self):
+        name = cfg.biome_name[self.biome]
+        # Some biomes, such as Rainforest, already say that they are forests
+        if not name.endswith("forest"): name += " forest"
+        return f"{name}, level {self._level}"
 
     @staticmethod
     def is_valid_biome(biome):
@@ -285,7 +295,7 @@ class Forest(Entity):
         map.forests_nearby[self.crowding_area(map, x, y)] += 1
         if map.forest_room is None: Forest.prepare_map(map)
         # Leave out the extra trees that would stand somewhere trees can't grow, such as in a river
-        self.outer_trees = tuple((level, spot) for level, spot in OUTER_LAYOUTS[self.layout]
+        self.outer_trees = tuple((level, spot, flipped) for level, spot, flipped in OUTER_LAYOUTS[self.layout]
                                  if map.forest_growable[map.ix(x + math.floor(spot[0])), map.iy(y + math.floor(spot[1]))])
         # Forests with the same key look the same at the same level. It is an index, because looking up a number is faster
         look = (self.biome, self.layout, self.outer_trees)
@@ -445,8 +455,8 @@ class Forest(Entity):
                            * scaled(OCEAN_DENSITY_MOD, water_effect(map.ocean_distance)))
 
     def trees(self):
-        """The (size, spot) of every tree drawn at the current level. Spots outside of 0 to 1 are on neighboring tiles."""
-        outer = [(SMALL, spot) for level, spot in self.outer_trees if level <= self.level]
+        """The (size, spot, flipped) of every tree drawn at the current level. Spots outside of 0 to 1 are on neighboring tiles."""
+        outer = [(SMALL, spot, flipped) for level, spot, flipped in self.outer_trees if level <= self.level]
         return LAYOUTS[self.layout][self.level - 1] + outer
 
     def images(self, graphics, offset=Vector2(0, 0)):
@@ -485,10 +495,12 @@ class Forest(Entity):
         # Trees are drawn up to a sprite away from their spots, which can be on the neighboring tiles
         margin = math.ceil(PICTURE_TILE) + SPRITE_SIZE
         canvas = Surface((2 * margin + math.ceil(PICTURE_TILE),) * 2, SRCALPHA)
-        for tree_size, (x, y) in sorted(self.trees(), key=lambda tree: tree[1][1]):
+        for tree_size, (x, y), flipped in sorted(self.trees(), key=lambda tree: tree[1][1]):
             # The trunk's base is at the bottom middle of the sprite
             corner = round(x * PICTURE_TILE - SPRITE_SIZE / 2), round(y * PICTURE_TILE - SPRITE_SIZE)
-            canvas.blit(Forest.sprites[self.biome][tree_size], (corner[0] + margin, corner[1] + margin))
+            sprite = Forest.sprites[self.biome][tree_size]
+            if flipped: sprite = transform.flip(sprite, True, False)
+            canvas.blit(sprite, (corner[0] + margin, corner[1] + margin))
         # Cut off the empty edges, so there is less to draw
         used = canvas.get_bounding_rect()
         return canvas.subsurface(used).copy(), used.left - margin, used.top - margin

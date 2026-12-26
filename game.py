@@ -65,7 +65,9 @@ class ImperialGame:
     def draw(self):
         self.graphics.draw_regions(self, self.map)
         if not self.map.is_generated: self.graphics.screen.fill(cfg.SKY_BLUE)
-        else: self.graphics.draw_entities(self.map)
+        else:
+            self.graphics.draw_highlight()
+            self.graphics.draw_entities(self.map)
 
         self.graphics.draw_mouse_info(self.map)
 
