@@ -23,7 +23,7 @@ steppe = 5 * biome_slice
 tundra = 6 * biome_slice
 savannah = 7 * biome_slice
 thornforest = 8 * biome_slice
-tiaga = 9 * biome_slice
+taiga = 9 * biome_slice
 tropics = 10 * biome_slice
 rainforest = 11 * biome_slice
 deciduous = 12 * biome_slice
@@ -34,7 +34,7 @@ volcano = 14 * biome_slice
 biome_name = ["Generic",
               "Desert", "Scrubland", "Montane",
               "Mediterranean", "Steppe", "Tundra",
-              "Savannah", "Thornforest", "Tiaga",
+              "Savannah", "Thornforest", "Taiga",
               "Tropics", "Rainforest", "Deciduous",
               "River", "Volcano",
               "Ocean"]  # Ocean has to stay last, because its biome number is -1
@@ -99,12 +99,12 @@ biome_color_stages = [
                     [thornforest + mountains,       (66, 63, 13)],
                     [thornforest + snow_caps,       (176, 153, 69)],
                     [thornforest + height_limit,    (199, 193, 176)],
-                    [tiaga + beach,                 (139, 134, 102)],
-                    [tiaga + lowlands,              (107, 164, 91)],
-                    [tiaga + lowlands + 16,         (40, 69, 43)],
-                    [tiaga + mountains,             (18, 36, 40)],
-                    [tiaga + snow_caps,             (195, 229, 237)],
-                    [tiaga + height_limit,          (255, 255, 255)],
+                    [taiga + beach,                 (139, 134, 102)],
+                    [taiga + lowlands,              (107, 164, 91)],
+                    [taiga + lowlands + 16,         (40, 69, 43)],
+                    [taiga + mountains,             (18, 36, 40)],
+                    [taiga + snow_caps,             (195, 229, 237)],
+                    [taiga + height_limit,          (255, 255, 255)],
                     [tropics + beach,               (103, 114, 67)],
                     [tropics + lowlands,            (4, 179, 41)],
                     [tropics + mountains,           (3, 40, 5)],

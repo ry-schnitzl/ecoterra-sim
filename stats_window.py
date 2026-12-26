@@ -57,7 +57,7 @@ BIOME_COLORS = [hex_color(code) for code in [
     "#257de0",  # Tundra: blue
     "#f47230",  # Savannah: orange
     "#c0282e",  # Thornforest: red
-    "#1757ac",  # Tiaga: navy
+    "#1757ac",  # Taiga: navy
     "#00b894",  # Tropics: aqua
     "#008a17",  # Rainforest: green
     "#a1307e",  # Deciduous: plum

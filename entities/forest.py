@@ -49,7 +49,7 @@ OCEAN_DENSITY_MOD = 0.75
 FOREST_BIOMES = cfg.river // cfg.biome_slice
 # Each biome's base age to grow a level, base age between spreads, and base lifetime, in biome order.
 # A forest is removed from the map when it reaches its lifetime. It still gets its last chance to grow or spread first
-#                Generic Desert Scrub Montane Medit Steppe Tundra Savan Thorn Tiaga Tropics Rain Decid
+#                Generic Desert Scrub Montane Medit Steppe Tundra Savan Thorn Taiga Tropics Rain Decid
 AGE_TO_GROW   = [100,      100,     100,    100,      100,    100,     100,     100,    100,    100,    100,      100,   100]
 AGE_TO_SPREAD = [100,      100,     100,    100,      100,    100,     100,     100,    100,    100,    100,      100,   100]
 LIFETIME      = [100,     100,    100,   100,     100,   100,    100,    100,   100,   100,   100,     100,  100]

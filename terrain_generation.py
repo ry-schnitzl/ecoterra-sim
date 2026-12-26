@@ -962,7 +962,7 @@ class TerrainGenerator:
     #           0               1               2
     #   Dry 0_  Desert          Scrubland       Montane
     #       1_  Mediterranean   Steppe          Tundra
-    #       2_  Savannah        Thornforest     Tiaga
+    #       2_  Savannah        Thornforest     Taiga
     #   Wet 3_  Tropics         Rainforest      Deciduous
     #
 
