@@ -75,8 +75,8 @@ class MapData:
         self.forest_room = None
         self.river_distance = None
         self.ocean_distance = None
-        # How much the water around each tile raises or lowers the density at which forests stop being planted there
-        self.density_mod = None
+        # The density at which forests stop being planted on each tile, from the biome of its land and the water around it
+        self.crowded_density = None
         # The same kinds of records for ocean life, which also makes them the first time it needs them
         self.ocean_habitat = None
 
