@@ -110,7 +110,7 @@ class GraphicData:
     def theme(self):
         """The colors and font of the loading bar, for other windows to match."""
         return {"background": cfg.SKY_BLUE, "panel": cfg.LIGHT_GRAY, "gold": cfg.GOLD, "font": "Felix Titling",
-                "bar_colors": self.loading_bar_colors, "water": self.loading_bar_colors[0]}
+                "bar_colors": self.loading_bar_colors}
 
     def create_loading_bar_cache(self, color_range=(0,0)):
         # The colors of the bar's bands, in order, so other windows can use the same theme
