@@ -78,8 +78,7 @@ class Algae(MovingEntity):
     # This has to be at least as high as age_chance
     tick_chance = 0.3
     max_level = len(SPRITES_AT_LEVEL)
-    # It grows a level in about 330 ticks and lives for about 33,000, which are 6 seconds and 9 minutes. Fish need algae to
-    # grow this fast: in tests of 10 hours they lasted at 0.3, but slowly faded at 0.2
+    # It grows a level in about 330 ticks and lives for about 33,000, which are 6 seconds and 9 minutes
     age_chance = 0.3
     full_age = 100
     lifetime_chance = 0.003

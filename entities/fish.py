@@ -43,7 +43,7 @@ SPRITES_AT_LEVEL = [
 YOUNG_ABOVE_LEVEL = 2
 
 # How far fish swim in one move, and how far away they notice algae, in tiles in any direction
-MOVE_DISTANCE = 3
+MOVE_DISTANCE = 5
 # How many random tiles a fish tries before it stays where it is
 MOVE_TRIES = 20
 # How much health each bite takes from an algae, and the chance each tick of a bite. Algae have 100 health, so eating
@@ -51,10 +51,10 @@ MOVE_TRIES = 20
 BITE_DAMAGE = 5
 BITE_CHANCE = 1 / 30
 # The hunger of fish is FULL after eating and for new young, and counts down with a HUNGER_CHANCE each tick. They look for food
-# once it is 0, after about 3,000 ticks, which are 50 seconds. It keeps falling below 0 until they eat. At STARVING they lose
+# once it is 0, after about 2,000 ticks, which are 33 seconds. It keeps falling below 0 until they eat. At STARVING they lose
 # a level and start again from 0, and at level 1 they die. This is the only thing that fish die of
 FULL = 100
-HUNGER_CHANCE = 1 / 30
+HUNGER_CHANCE = 1 / 20
 STARVING = -75
 
 # The range of how wide the circles are that the fish of a school swim in, from their middle, in tiles, how much flatter than
@@ -74,15 +74,17 @@ class Fish(MovingEntity):
     It only grows when it finishes eating an algae with a full age. Above level 2, that also gives it a school of young.
     It doesn't die of old age, but it loses levels while it can't find food."""
 
+    # This has to be at least as high as age_chance, HUNGER_CHANCE and BITE_CHANCE
     tick_chance = 0.05
     max_level = len(SPRITES_AT_LEVEL)
-    # Its age is full after about 3,300 ticks, which are 55 seconds
-    age_chance = 0.03
+    # Its age is full after about 2,200 ticks, which are 37 seconds. With the HUNGER_CHANCE above, this kept fish steady in
+    # tests of 6 hours on open sea. Slower hunger made them boom and crash, and faster hunger made them die out
+    age_chance = 0.045
     full_age = 100
     lifetime_chance = 0
-    # It swims to another tile every 20 to 35 seconds, and glides 4.5 seconds for each tile
+    # It swims to another tile every 20 to 35 seconds, and glides 7.5 seconds for each tile
     move_time = (1200, 2100)
-    glide_time = 4500
+    glide_time = 7500
 
     def __init__(self, position, kind, hunger=0, **options):
         """kind: which kind of fish it is, as a name such as "Tuna" or an index in KINDS.
