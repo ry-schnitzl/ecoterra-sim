@@ -4,6 +4,8 @@ import random
 import numpy as np
 
 import cfg
+from entities.algae import Algae
+from entities.fish import Fish
 from entities.forest import Forest
 from entities.rock import Rock
 from entities.sessile_ocean_life import SessileOceanLife
@@ -15,7 +17,7 @@ from cfg import *
 
 # What map.add_entity returns instead of the entity when it can't be added
 ADD_INVALID_LOCATION = 1  # The entity isn't allowed to be there, such as a forest in the sea
-ADD_OCCUPIED = 2  # Another entity is already in the way, since only one fits on a tile
+ADD_OCCUPIED = 2  # Another entity is already in the way, since only one that moves and one that doesn't fit on a tile
 
 
 class MapData:
@@ -64,8 +66,18 @@ class MapData:
         # forests_nearby holds how many forests are in the square around each tile that forests check for crowding
         self.forest_grid = np.zeros((int(self.dim.x), int(self.dim.y)), dtype=np.int8)
         self.forests_nearby = np.zeros((int(self.dim.x), int(self.dim.y)), dtype=np.int32)
-        # Which tiles have any entity on them
+        # Which tiles have an entity on them that doesn't move
         self.occupied = np.zeros((int(self.dim.x), int(self.dim.y)), dtype=bool)
+        # The moving entity on each (x, y) that has one, and the color and level of the algae on each tile as one number, or 0
+        # where there are none, so that they can be found quickly
+        self.moving = {}
+        # How many ticks the map has been updated for, and which moving entities want to move on which later tick
+        self.ticks = 0
+        self.moves = {}
+        self.algae_grid = np.zeros((int(self.dim.x), int(self.dim.y)), dtype=np.int8)
+        # How many algae, and how many level 3 algae, are in the square around each tile that algae check for crowding
+        self.algae_nearby = np.zeros((int(self.dim.x), int(self.dim.y)), dtype=np.int16)
+        self.algae_leaders_nearby = np.zeros((int(self.dim.x), int(self.dim.y)), dtype=np.int16)
         # Which tiles have rocks, so that nothing else is put there
         self.rock_grid = np.zeros((int(self.dim.x), int(self.dim.y)), dtype=bool)
         # Which tiles forests can grow on, how many of those are in the circle around each tile, and how far each tile
@@ -95,7 +107,10 @@ class MapData:
         chunk = self.get_chunk(entity.position)
         if any(entity.overlaps(other) for other in chunk): return ADD_OCCUPIED
         chunk.append(entity)
-        self.occupied[int(entity.position.x), int(entity.position.y)] = True
+        tile = int(entity.position.x), int(entity.position.y)
+        if entity.is_moving: self.moving[tile] = entity
+        else: self.occupied[tile] = True
+        entity.on_map = True
         group = self.entities.setdefault(entity.tick_chance, [])
         # Remember where the entity is in its group, so it can be removed without searching for it
         entity.group_index = len(group)
@@ -106,7 +121,10 @@ class MapData:
     def remove_entity(self, entity):
         """Take an entity off the map."""
         self.get_chunk(entity.position).remove(entity)
-        self.occupied[int(entity.position.x), int(entity.position.y)] = False
+        tile = int(entity.position.x), int(entity.position.y)
+        if entity.is_moving: del self.moving[tile]
+        else: self.occupied[tile] = False
+        entity.on_map = False
         # Move the last entity of the group into the removed one's place, which is much faster than shifting the
         # whole list. The order of a group doesn't matter, because entities are picked from it at random
         group = self.entities[entity.tick_chance]
@@ -115,6 +133,29 @@ class MapData:
             group[entity.group_index] = last
             last.group_index = entity.group_index
         entity.on_remove(self)
+
+    def move_entity(self, entity, x, y):
+        """Move an entity that can move to another tile, which may be past the edges of the map. Returns False and leaves it
+        where it is if it isn't allowed there or another moving entity is in the way."""
+        old, new = (int(entity.position.x), int(entity.position.y)), (self.ix(x), self.iy(y))
+        if new in self.moving: return False
+        old_chunk = self.get_chunk(old)
+        entity.position = Vector2(new)
+        if not entity.is_valid_location(self):
+            entity.position = Vector2(old)
+            return False
+        new_chunk = self.get_chunk(new)
+        if new_chunk is not old_chunk:
+            old_chunk.remove(entity)
+            new_chunk.append(entity)
+        del self.moving[old]
+        self.moving[new] = entity
+        entity.on_move(self, old)
+        return True
+
+    def moving_on_tile(self, x, y):
+        """The moving entity on a tile, which may be past the edges of the map, or None."""
+        return self.moving.get((self.ix(x), self.iy(y)))
 
     def all_entities(self):
         """Every entity on the map."""
@@ -127,11 +168,16 @@ class MapData:
         that many are picked at random. Each entity has the same chance as if it had rolled for itself, but the ones
         that aren't updated are never looked at, which keeps big maps fast.
         Entities added during the update, such as newly spread forests, wait until the next tick."""
+        self.ticks += 1
+        for entity in self.moves.pop(self.ticks, ()):
+            # Leave out the ones that were removed or that changed their mind about when to move
+            if entity.on_map and entity.next_move == self.ticks: entity.start_move(self)
         for chance, group in list(self.entities.items()):
             if chance >= 1: chosen = group[:]
             else: chosen = random.sample(group, random.binomialvariate(len(group), chance))
             for entity in chosen:
-                entity.tick(self)
+                # Another entity may have removed it earlier in this tick, such as a fish that ate it
+                if entity.on_map: entity.tick(self)
 
     def entities_on_tile(self, x, y):
         """Every entity on a tile, which may be past the edges of the map."""
@@ -161,7 +207,7 @@ class MapData:
                     yield entity, Vector2(offset_x, offset_y)
 
     def populate_world(self, graphics, generations=2):
-        """Fill a new world with rocks, forests and ocean life. The forests are already close to how they end up after a
+        """Fill a new world with rocks, forests, ocean life, algae and fish. The forests are already close to how they end up after a
         long simulation: clumped together, denser along rivers, sparser along the ocean, and a mix of ages.
 
         After the rocks, forests are planted on the tiles they can grow on, in a random order, each with the planting chance of
@@ -203,6 +249,11 @@ class MapData:
 
         graphics.set_message("Seeding the Sea Floor . . .")
         SessileOceanLife.populate(self, graphics)
+
+        graphics.set_message("Releasing the Fish . . .")
+        Algae.populate(self)
+        Fish.populate(self)
+        graphics.update_with_loading_bar(1)
 
     def settle_world(self, graphics, ticks):
         """Run the simulation for a number of ticks behind the loading bar, before the world is shown.

@@ -9,7 +9,7 @@ import numpy as np
 from pygame import SRCALPHA, Surface, Vector2, image, transform
 
 import cfg
-from entities.entity import Entity
+from entities.entity import Detail, Entity
 
 SMALL, MEDIUM, LARGE = 0, 1, 2
 
@@ -295,6 +295,14 @@ class Forest(Entity):
         # Some biomes, such as Rainforest, already say that they are forests
         if not name.endswith("forest"): name += " forest"
         return f"{name}, level {self._level}"
+
+    def details(self, map):
+        level = self._level - 1
+        return super().details(map) + [
+            Detail.count("Level", self._level, MAX_LEVEL),
+            Detail.count("Growing", self.age, AGE_TO_GROW[self.biome] * GROW_LVL_MOD[level]),
+            Detail.count("Spreading", self.spread_age, AGE_TO_SPREAD[self.biome] * SPREAD_LVL_MOD[level]),
+            Detail.count("Lifetime", self.lifetime, LIFETIME[self.biome] * LIFETIME_LVL_MOD[level])]
 
     @staticmethod
     def is_valid_biome(biome):

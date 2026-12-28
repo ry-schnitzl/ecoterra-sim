@@ -118,10 +118,22 @@ class StatsWindow:
         except queue.Full: pass
 
 
+def theme_strip(theme, width, height):
+    """The loading bar's diagonal color bands, drawn the same way as GraphicData.create_loading_bar_cache."""
+    from pygame import Surface, draw
+    colors = theme["bar_colors"]
+    strip = Surface((width, height))
+    strip.fill(colors[0])
+    for i in range(1, len(colors)):
+        start_x = (i - 0.5) / (len(colors) + 1) * width
+        draw.polygon(strip, colors[i], ((start_x, height), (start_x + height, 0), (width, 0), (width, height)))
+    return strip
+
+
 def run_window(messages, theme):
     """The stats window's own loop. Runs in a separate process until its window is closed."""
     import pygame
-    from pygame import Rect, Surface, draw, display, font, surfarray, transform
+    from pygame import Rect, draw, display, font, surfarray, transform
 
     pygame.init()
     screen = display.set_mode(WINDOW_SIZE)
@@ -145,18 +157,8 @@ def run_window(messages, theme):
     dominant = None
     ticks, totals, biome_counts, level_counts = [], [], [], []
 
-    def theme_strip(width, height):
-        """The loading bar's diagonal color bands, drawn the same way as GraphicData.create_loading_bar_cache."""
-        colors = theme["bar_colors"]
-        strip = Surface((width, height))
-        strip.fill(colors[0])
-        for i in range(1, len(colors)):
-            start_x = (i - 0.5) / (len(colors) + 1) * width
-            draw.polygon(strip, colors[i], ((start_x, height), (start_x + height, 0), (width, 0), (width, height)))
-        return strip
-
-    header = theme_strip(WINDOW_SIZE[0], 6)
-    tab_strip = theme_strip(168, 4)
+    header = theme_strip(theme, WINDOW_SIZE[0], 6)
+    tab_strip = theme_strip(theme, 168, 4)
 
     def text(string, font_, color, position, align="left"):
         image = font_.render(string, True, color)

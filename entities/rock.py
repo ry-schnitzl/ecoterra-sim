@@ -9,7 +9,7 @@ import numpy as np
 from pygame import SRCALPHA, Surface, Vector2, image, transform
 
 import cfg
-from entities.entity import Entity
+from entities.entity import Detail, Entity
 from entities.forest import INNER_X_RANGE, INNER_Y_RANGE, MAX_SCALED_PIXELS, OUTER_X_RANGE, OUTER_Y_RANGE, Forest, circle_offsets
 
 SMALL, MEDIUM, LARGE = 0, 1, 2
@@ -141,7 +141,7 @@ def find_places(tiles):
 
 class Rock(Entity):
     """The rocks on one tile. Their level, from 1 to 5, is how many and how big they are, and it never changes by itself.
-    Nothing else can be on the same tile. When the rocks are removed with map.remove_entity, forests and ocean life can
+    Nothing else that stays in place can be on the same tile. When the rocks are removed with map.remove_entity, forests and ocean life can
     spread to the tile again."""
 
     # Rocks never change, so the map never has to update them
@@ -181,6 +181,9 @@ class Rock(Entity):
         name = self.kind.name
         if not name.endswith("rock"): name += " rock"
         return f"{name}, level {self._level}"
+
+    def details(self, map):
+        return super().details(map) + [Detail.count("Level", self._level, MAX_LEVEL)]
 
     def is_valid_location(self, map):
         """Rocks can be anywhere on land, even where their kind isn't natural. Some kinds can also be in the tides."""

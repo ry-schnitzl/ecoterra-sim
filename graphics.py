@@ -5,6 +5,8 @@ from pygame import *
 from pygame.font import SysFont
 from terrain_generation import clamp
 from cfg import get_biome, get_height
+from entities.moving_entity import TICKS_PER_SECOND, MovingEntity
+from health_bar import health_bar
 import numpy as np
 import math
 
@@ -32,6 +34,8 @@ class GraphicData:
         self.highlight_fill = (255, 255, 255, 70)
         self.highlight_outline = (255, 255, 255, 170)
         self.highlight_outline_scale = 8
+        # The outline of the tile that is selected for the diagnostic window
+        self.selection_outline = (255, 214, 64)
 
         self.loading_bar_rect = (100, 600, 500, 50)
         self.loading_bar_fill = 0
@@ -272,40 +276,70 @@ class GraphicData:
     def draw_highlight(self):
         """Highlight the tile under the mouse. Entities are drawn after this, so that they are in front of it."""
         if not self.region_prepared or not mouse.get_focused(): return
-        column, row = self.hovered_tile()
-        left, top = self.tile_edge(column, self.origin.x), self.tile_edge(row, self.origin.y)
-        size = (max(1, self.tile_edge(column + 1, self.origin.x) - left), max(1, self.tile_edge(row + 1, self.origin.y) - top))
-        highlight = Surface(size, SRCALPHA)
+        tile = self.tile_rect(*self.hovered_tile())
+        highlight = Surface(tile.size, SRCALPHA)
         highlight.fill(self.highlight_fill)
         if self.scale >= self.highlight_outline_scale:
             draw.rect(highlight, self.highlight_outline, highlight.get_rect(), max(1, round(self.scale / 30)))
-        self.screen.blit(highlight, (left, top))
+        self.screen.blit(highlight, tile)
+
+    def tile_rect(self, column, row):
+        """The pixels that a tile covers on the screen."""
+        left, top = self.tile_edge(column, self.origin.x), self.tile_edge(row, self.origin.y)
+        return Rect(left, top, max(1, self.tile_edge(column + 1, self.origin.x) - left),
+                    max(1, self.tile_edge(row + 1, self.origin.y) - top))
+
+    def draw_selection(self, map, tile):
+        """Outline a tile everywhere it can be seen. The map wraps around, so that can be more than once."""
+        if not self.region_prepared: return
+        width, height = int(map.dim.x), int(map.dim.y)
+        right = self.origin.x + self.screen.get_width() / self.scale
+        bottom = self.origin.y + self.screen.get_height() / self.scale
+        first_x = tile[0] + math.floor((self.origin.x - tile[0]) / width) * width
+        first_y = tile[1] + math.floor((self.origin.y - tile[1]) / height) * height
+        for column in range(first_x, math.ceil(right), width):
+            for row in range(first_y, math.ceil(bottom), height):
+                # At least a few pixels wide, so that it can be found when zoomed out
+                outline = self.tile_rect(column, row).inflate(4, 4)
+                draw.rect(self.screen, self.selection_outline, outline, max(2, round(self.scale / 20)))
 
     def draw_entities(self, map):
         """Draw every entity that can be seen, if the view is zoomed in far enough."""
         if self.scale < self.entity_min_scale or not self.region_prepared: return
-        # Two extra tiles on each side catch the trees that hang over from just outside the screen, including the ones
-        # that forests have on their neighboring tiles
-        left, top = math.floor(self.origin.x) - 2, math.floor(self.origin.y) - 2
-        right = math.floor(self.origin.x + self.screen.get_width() / self.scale) + 2
-        bottom = math.floor(self.origin.y + self.screen.get_height() / self.scale) + 2
+        left, top = math.floor(self.origin.x), math.floor(self.origin.y)
+        right = math.floor(self.origin.x + self.screen.get_width() / self.scale)
+        bottom = math.floor(self.origin.y + self.screen.get_height() / self.scale)
         images = []
-        for entity, offset in map.entities_in_area(left, top, right, bottom):
-            if left <= entity.position.x + offset.x <= right and top <= entity.position.y + offset.y <= bottom:
-                images.extend(entity.images(self, offset))
+        bars = []
+        # Extra tiles on each side catch what hangs over from just outside the screen, such as the trees that forests have
+        # on their neighboring tiles, and the moving entities that are still gliding to a tile outside of it
+        reach = MovingEntity.draw_margin
+        for entity, offset in map.entities_in_area(left - reach, top - reach, right + reach, bottom + reach):
+            x, y, margin = entity.position.x + offset.x, entity.position.y + offset.y, entity.draw_margin
+            if left - margin <= x <= right + margin and top - margin <= y <= bottom + margin:
+                entity_images = entity.images(self, offset)
+                images.extend(entity_images)
+                # Things too small to see at this zoom have no images, and don't get a bar either
+                if entity.health < entity.max_health and entity_images:
+                    bars.append(health_bar(entity, entity.health_bar_spot(self, offset, entity_images), self.scale))
         # Draw from the top of the screen down, so that lower images are in front of the ones behind them
         # and from left to right, so that the order of neighbors never changes
         images.sort(key=lambda image: (image[0], image[2][0]))
         self.screen.blits([(image, position) for _, image, position in images], doreturn=False)
+        # The bars go in front of everything
+        self.screen.blits(bars, doreturn=False)
 
     def draw_mouse_info(self, map):
-        """Write the mouse's position and what is on the tile under it in the corner of the screen."""
+        """Write the mouse's position, how long the simulation has run and what is on the tile under
+        the mouse in the corner of the screen."""
         x, y = self.mouse_position()
         tile = self.hovered_tile()
         # Rounded down, so that the position is never past the edge of the tile
         position = (math.floor(x * 10) / 10, math.floor(y * 10) / 10)
         value = map.r(tile)
         lines = [f"{position} {cfg.biome_name[get_biome(value)]}<{get_height(value)}>"]
+        # The map's own count of ticks, so that it matches when entities say they will move
+        lines.append(f"{map.ticks:,} ticks ({map.ticks / TICKS_PER_SECOND:,.1f} s)")
         # Any entities go on their own lines above
         lines += [entity.description() for entity in map.entities_on_tile(*tile)]
 

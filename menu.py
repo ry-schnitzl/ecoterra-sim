@@ -10,17 +10,19 @@ FPS = 60
 
 
 class StartMenu:
-    """Lets the player choose whether to open the stats window, then start generating the world."""
+    """Lets the player choose which extra windows to open, then start generating the world."""
 
     def __init__(self, graphics):
         self.graphics = graphics
         self.open_stats = False
+        self.open_diagnostics = False
 
         width, height = graphics.screen.get_size()
-        self.panel = Rect(0, 0, 440, 250)
+        self.panel = Rect(0, 0, 440, 290)
         self.panel.center = (width // 2, height // 2)
-        # The whole row can be clicked, not only the box
+        # The whole rows can be clicked, not only the boxes
         self.stats_row = Rect(self.panel.left + 40, self.panel.top + 95, self.panel.width - 80, 40)
+        self.diagnostics_row = self.stats_row.move(0, 40)
         self.start_button = Rect(self.panel.left + 40, self.panel.bottom - 80, self.panel.width - 80, 50)
 
         self.title_font = SysFont("Felix Titling", 34, bold=True)
@@ -37,8 +39,10 @@ class StartMenu:
                 if event.type == pygame.KEYDOWN:
                     if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER): return self.start()
                     if event.key == pygame.K_s: self.open_stats = not self.open_stats
+                    if event.key == pygame.K_d: self.open_diagnostics = not self.open_diagnostics
                 if event.type == pygame.MOUSEBUTTONDOWN and event.button == pygame.BUTTON_LEFT:
                     if self.stats_row.collidepoint(event.pos): self.open_stats = not self.open_stats
+                    if self.diagnostics_row.collidepoint(event.pos): self.open_diagnostics = not self.open_diagnostics
                     if self.start_button.collidepoint(event.pos): return self.start()
             self.draw(pygame.mouse.get_pos())
             pygame.display.update()
@@ -58,15 +62,8 @@ class StartMenu:
         title = self.title_font.render("Ecoterra", True, cfg.GOLD)
         screen.blit(title, title.get_rect(center=(self.panel.centerx, self.panel.top + 50)))
 
-        box = Rect(self.stats_row.left, 0, 22, 22)
-        box.centery = self.stats_row.centery
-        draw.rect(screen, cfg.WHITE, box)
-        draw.rect(screen, cfg.GOLD if self.stats_row.collidepoint(mouse_pos) else INK, box, 2)
-        if self.open_stats:
-            draw.lines(screen, INK, False, ((box.left + 5, box.centery), (box.left + 9, box.bottom - 6),
-                                            (box.right - 5, box.top + 6)), 3)
-        label = self.label_font.render("Open the stats window", True, INK)
-        screen.blit(label, label.get_rect(midleft=(box.right + 12, box.centery)))
+        self.draw_checkbox(self.stats_row, "Open the stats window", self.open_stats, mouse_pos)
+        self.draw_checkbox(self.diagnostics_row, "Open the diagnostic window", self.open_diagnostics, mouse_pos)
 
         # The button is the full loading bar, with a border while the mouse is over it
         screen.blit(pygame.transform.scale(self.graphics.loading_bar, self.start_button.size), self.start_button)
@@ -77,5 +74,18 @@ class StartMenu:
         screen.blit(shadow, place.move(1, 1))
         screen.blit(start, place)
 
-        hint = self.hint_font.render("S: stats window     Enter: generate", True, INK)
+        hint = self.hint_font.render("S: stats window     D: diagnostic window     Enter: generate", True, INK)
         screen.blit(hint, hint.get_rect(center=(self.panel.centerx, self.panel.bottom - 15)))
+
+    def draw_checkbox(self, row, text, checked, mouse_pos):
+        """Draw a row with a box, which is outlined in gold while the mouse is over the row, and a label."""
+        screen = self.graphics.screen
+        box = Rect(row.left, 0, 22, 22)
+        box.centery = row.centery
+        draw.rect(screen, cfg.WHITE, box)
+        draw.rect(screen, cfg.GOLD if row.collidepoint(mouse_pos) else INK, box, 2)
+        if checked:
+            draw.lines(screen, INK, False, ((box.left + 5, box.centery), (box.left + 9, box.bottom - 6),
+                                            (box.right - 5, box.top + 6)), 3)
+        label = self.label_font.render(text, True, INK)
+        screen.blit(label, label.get_rect(midleft=(box.right + 12, box.centery)))

@@ -16,7 +16,7 @@ import numpy as np
 from pygame import SRCALPHA, Surface, Vector2, image, time, transform
 
 import cfg
-from entities.entity import Entity
+from entities.entity import Detail, Entity
 from entities.forest import circle_offsets, scaled
 
 SMALL, LARGE = 0, 1
@@ -114,8 +114,9 @@ EDGE_DISTANCE = 3
 RIVER_MOUNTAIN_QUALITY = 0.2
 RIVER_PEAK_QUALITY = 0.08
 
-# Shellfish are half as big as the rest, so they only appear when tiles are twice as wide as GraphicData.entity_min_scale
-SHELL_MIN_SCALE = 20
+# Shellfish are half as big as the rest, so they only appear when tiles are at least this many pixels wide, which is much
+# closer than GraphicData.entity_min_scale. Algae appear at the same zoom
+SHELL_MIN_SCALE = 30
 
 SPECIES = [
     # High ocean tiles: shellfish and sea grass
@@ -443,6 +444,14 @@ class SessileOceanLife(Entity):
 
     def description(self):
         return f"{self.species.name.replace('_', ' ').capitalize()}, level {self._level}"
+
+    def details(self, map):
+        species, level = self.species, self._level - 1
+        return super().details(map) + [
+            Detail.count("Level", self._level, MAX_LEVEL),
+            Detail.count("Growing", self.age, species.age_to_grow * species.grow_lvl_mod[level]),
+            Detail.count("Spreading", self.spread_age, species.age_to_spread * species.spread_lvl_mod[level]),
+            Detail.count("Lifetime", self.lifetime, species.lifetime * species.lifetime_lvl_mod[level])]
 
     @property
     def level(self):
