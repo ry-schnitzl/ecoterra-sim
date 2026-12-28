@@ -1,5 +1,6 @@
 import math
 import random
+from collections import Counter
 
 import numpy as np
 
@@ -74,6 +75,9 @@ class MapData:
         # How many ticks the map has been updated for, and which moving entities want to move on which later tick
         self.ticks = 0
         self.moves = {}
+        # How many entities of each class, such as Forest or Fish, were added and removed since the world was populated
+        self.births = Counter()
+        self.deaths = Counter()
         self.algae_grid = np.zeros((int(self.dim.x), int(self.dim.y)), dtype=np.int8)
         # How many algae, and how many level 3 algae, are in the square around each tile that algae check for crowding
         self.algae_nearby = np.zeros((int(self.dim.x), int(self.dim.y)), dtype=np.int16)
@@ -116,6 +120,7 @@ class MapData:
         entity.group_index = len(group)
         group.append(entity)
         entity.on_add(self)
+        self.births[type(entity)] += 1
         return entity
 
     def remove_entity(self, entity):
@@ -133,6 +138,7 @@ class MapData:
             group[entity.group_index] = last
             last.group_index = entity.group_index
         entity.on_remove(self)
+        self.deaths[type(entity)] += 1
 
     def move_entity(self, entity, x, y):
         """Move an entity that can move to another tile, which may be past the edges of the map. Returns False and leaves it
@@ -253,6 +259,9 @@ class MapData:
         graphics.set_message("Releasing the Fish . . .")
         Algae.populate(self)
         Fish.populate(self)
+        # Life that the world starts with wasn't born
+        self.births.clear()
+        self.deaths.clear()
         graphics.update_with_loading_bar(1)
 
     def settle_world(self, graphics, ticks):

@@ -46,16 +46,19 @@ YOUNG_ABOVE_LEVEL = 2
 MOVE_DISTANCE = 5
 # How many random tiles a fish tries before it stays where it is
 MOVE_TRIES = 20
-# How much health each bite takes from an algae, and the chance each tick of a bite. Algae have 100 health, so eating
-# one takes about 10 seconds
-BITE_DAMAGE = 5
+# How many ticks a hungry fish waits to try again when it had nowhere to go
+RETRY_TIME = 60
+# How much health each bite takes from an algae at each level, from level 1 to level 5, and the chance each tick of a bite.
+# Algae have 100 health, so eating one takes about 17 seconds at level 1, and 7.5 seconds at level 5
+BITE_DAMAGE_AT_LEVEL = [3, 4, 5, 6, 7]
+assert len(BITE_DAMAGE_AT_LEVEL) == len(SPRITES_AT_LEVEL), "Every level needs a bite damage"
 BITE_CHANCE = 1 / 30
 # The hunger of fish is FULL after eating and for new young, and counts down with a HUNGER_CHANCE each tick. They look for food
 # once it is 0, after about 2,000 ticks, which are 33 seconds. It keeps falling below 0 until they eat. At STARVING they lose
 # a level and start again from 0, and at level 1 they die. This is the only thing that fish die of
-FULL = 100
+FULL = 750
 HUNGER_CHANCE = 1 / 20
-STARVING = -75
+STARVING = -150
 
 # The range of how wide the circles are that the fish of a school swim in, from their middle, in tiles, how much flatter than
 # wide they are, and how long one takes, in milliseconds. While they feed or are attacked, they swim FAST times as fast
@@ -82,7 +85,8 @@ class Fish(MovingEntity):
     age_chance = 0.045
     full_age = 100
     lifetime_chance = 0
-    # It swims to another tile every 20 to 35 seconds, and glides 7.5 seconds for each tile
+    # It swims to another tile every 20 to 35 seconds, and glides 7.5 seconds for each tile. While it looks for food, it doesn't
+    # wait between moves, see plan_move
     move_time = (1200, 2100)
     glide_time = 7500
 
@@ -117,7 +121,10 @@ class Fish(MovingEntity):
     def tick(self, map):
         super().tick(map)
         # It doesn't get hungrier while it eats
-        if not (self.food and self.is_feeding) and self.roll(HUNGER_CHANCE): self.hunger -= 1
+        if not (self.food and self.is_feeding) and self.roll(HUNGER_CHANCE):
+            self.hunger -= 1
+            # It just got hungry, so it doesn't wait for the move it had planned
+            if self.hunger == 0: self.plan_move(map)
         if self.hunger > 0: return
         if self.hunger <= STARVING:
             self.starve(map)
@@ -128,7 +135,8 @@ class Fish(MovingEntity):
             self.plan_move(map, soon=True)
         if self.food is None: self.food = self.find_food(map)
         self.is_feeding = self.food is not None and self.has_arrived(map)
-        if self.is_feeding and self.roll(BITE_CHANCE) and self.food.take_damage(map, BITE_DAMAGE): self.finish_meal(map)
+        if self.is_feeding and self.roll(BITE_CHANCE):
+            if self.food.take_damage(map, BITE_DAMAGE_AT_LEVEL[self._level - 1]): self.finish_meal(map)
 
     def starve(self, map):
         """Lose a level, or die at level 1."""
@@ -157,6 +165,16 @@ class Fish(MovingEntity):
         self.age = 0
         if self._level > YOUNG_ABOVE_LEVEL: self.place_young(map, Fish(self.position, self.index, hunger=self.hunger))
         self.level += 1
+
+    def plan_move(self, map, soon=False):
+        """While it is hungry and has no food, it moves again as soon as it arrives, so that it never stops looking."""
+        super().plan_move(map, soon)
+        if self.hunger > 0 or self.food: return
+        arrival = self.arrives_at if self.arrives_at > map.ticks else map.ticks + RETRY_TIME
+        if arrival < self.next_move:
+            # The map skips the move that was planned above, because next_move is no longer the same
+            self.next_move = arrival
+            map.moves.setdefault(arrival, []).append(self)
 
     def is_staying(self, map):
         # The same as in move: it stays with its food, and next to algae that it is about to eat
