@@ -1,4 +1,4 @@
-"""A second window with the stats of forests, fish, algae and sea floor life while the game runs.
+"""A second window with the stats of everything that lives while the game runs.
 
 One menu picks the stat: population, population by type or level, births and deaths, or tiles taken up. Another picks which
 kinds of life to show it for. Only sea floor life is split into types, such as coral and kelp. They all share one graph. Their numbers are very different, so it has a logarithmic scale
@@ -18,9 +18,13 @@ import numpy as np
 
 import cfg
 from entities.algae import Algae
+from entities.dolphin import Dolphin, Stingray
 from entities.fish import Fish
 from entities.forest import MAX_LEVEL as FOREST_LEVELS, Forest
+from entities.jellyfish import Jellyfish
 from entities.sessile_ocean_life import MAX_LEVEL as FLOOR_LEVELS, SPECIES, SPECIES_INDEX, SessileOceanLife
+from entities.shark import Alligator, Shark
+from entities.whale import Whale
 
 # The game sends a summary every this many ticks
 SAMPLE_EVERY = 10
@@ -32,9 +36,9 @@ MAX_SAMPLES = 1000
 TICKS_PER_MINUTE = 3600
 RATE_TIME = 5 * TICKS_PER_MINUTE
 
-WINDOW_SIZE = (600, 420)
+WINDOW_SIZE = (600, 440)
 # The window can be made smaller or bigger, but the graph needs at least this much room
-MIN_SIZE = (520, 340)
+MIN_SIZE = (520, 370)
 FPS = 30
 
 # Colors that aren't part of the loading bar's theme. Small text uses dark ink, because the theme's gold is too light
@@ -48,6 +52,16 @@ TOOLTIP_BORDER = (150, 154, 165)
 
 def hex_color(code):
     return tuple(int(code[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def shades(color, count):
+    """A color from light to dark, for the levels of a kind of life."""
+    mixed = []
+    for i in range(count):
+        # From halfway to white, to almost halfway to black
+        amount = 0.5 - 0.95 * i / (count - 1)
+        mixed.append(tuple(round(c + (255 - c) * amount if amount > 0 else c * (1 + amount)) for c in color))
+    return mixed
 
 
 # The types that the species on the sea floor are grouped into: the name, the color of the line, and the species. There are too many
@@ -97,8 +111,14 @@ LIFE = [
     Life("floor", "Sea floor life", SessileOceanLife,
          [hex_color(code) for code in ["#dd8a4e", "#b35a1c", "#74360a"]], hex_color("#e07a10")),
 ]
-for life, levels in zip(LIFE, (FOREST_LEVELS, Fish.max_level, Algae.max_level, FLOOR_LEVELS)):
+LIFE += [Life(kind.__name__.lower(), name, kind, shades(hex_color(code), kind.max_level), hex_color(code)) for kind, name, code in [
+    (Shark, "Sharks", "#174465"), (Alligator, "Alligators", "#33cf7b"), (Dolphin, "Dolphins", "#3a29e9"),
+    (Stingray, "Stingrays", "#ca9dca"), (Whale, "Whales", "#78001b"), (Jellyfish, "Jellyfish", "#ff0891")]]
+for life in LIFE:
+    levels = {Forest: FOREST_LEVELS, SessileOceanLife: FLOOR_LEVELS}.get(life.type) or life.type.max_level
     assert len(life.level_colors) == levels, f"Every level of {life.name} needs a color"
+# The first option of the menu with the kinds of life, which checks or unchecks all of them
+EVERYTHING = "Everything"
 
 
 @dataclass(frozen=True)
@@ -129,12 +149,13 @@ STATS = POPULATION, BY_TYPE, BY_LEVEL, CHANGES, TILES = [
 
 def available_tiles(map):
     """How many tiles of the map each type of each kind of life could live on. For the types on the sea floor, those are the tiles
-    that suit at least one of their species. Tiles with rocks don't count for forests and sea floor life. Fish and algae can be
-    anywhere in the sea, and share it, since only one of them fits on a tile."""
+    that suit at least one of their species. Tiles with rocks don't count for forests and sea floor life. Everything that moves can
+    be anywhere in the sea, and shares it, since only one of them fits on a tile."""
     growable = map.forest_growable
     sea = int((map.tile < cfg.beach).sum())
     habitable = SessileOceanLife.habitat(map).quality > 0
-    return {"forests": [0 if growable is None else int(np.count_nonzero(growable))], "fish": [sea], "algae": [sea],
+    return {**{life.key: [sea] for life in LIFE},
+            "forests": [0 if growable is None else int(np.count_nonzero(growable))],
             "floor": [int(habitable[species].any(axis=0).sum()) for species in FLOOR_TYPE_SPECIES]}
 
 
@@ -288,7 +309,7 @@ def run_window(messages, theme):
     display.set_caption("Life Census")
     clock = pygame.time.Clock()
     title_font = font.SysFont(theme["font"], 16, bold=True)
-    hero_font = font.SysFont("Arial", 18, bold=True)
+    hero_font = font.SysFont("Arial", 14, bold=True)
     label_font = font.SysFont("Arial", 12)
     small_font = font.SysFont("Arial", 11)
     bold_font = font.SysFont("Arial", 11, bold=True)
@@ -550,14 +571,16 @@ def run_window(messages, theme):
         """How many there are of everything now, whatever the menus are set to."""
         draw.rect(screen, theme["panel"], summary_rect)
         latest = samples[-1] if samples else None
-        width = (summary_rect.width - 190) // len(LIFE)
+        columns = math.ceil(len(LIFE) / 2)
+        width = (summary_rect.width - 110) // columns
         for i, life in enumerate(LIFE):
-            x = summary_rect.left + 10 + i * width
-            text(f"{sum(latest[life.key]['types']):,}" if latest else "-", hero_font, INK, (x, summary_rect.top + 4))
-            text(life.name, small_font, INK, (x, summary_rect.top + 26))
-        right = summary_rect.right - 12
-        text(f"Tick {ticks[-1]:,}" if ticks else "Waiting for the world", label_font, INK, (right, summary_rect.top + 7), "right")
-        text("Space in the game runs or pauses it", small_font, INK, (right, summary_rect.top + 26), "right")
+            x, y = summary_rect.left + 10 + i % columns * width, summary_rect.top + 3 + i // columns * 30
+            text(f"{sum(latest[life.key]['types']):,}" if latest else "-", hero_font, INK, (x, y))
+            text(life.name, small_font, INK, (x, y + 15))
+        right = summary_rect.right - 10
+        text(f"Tick {ticks[-1]:,}" if ticks else "No world yet", label_font, INK, (right, summary_rect.top + 5), "right")
+        text("Space in the game", small_font, INK, (right, summary_rect.top + 33), "right")
+        text("runs or pauses it", small_font, INK, (right, summary_rect.top + 46), "right")
 
     def graph_shown():
         return bool(shown) and len(ticks) >= 2
@@ -572,11 +595,14 @@ def run_window(messages, theme):
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == pygame.BUTTON_LEFT:
                 picked = None
                 if open_menu:
-                    rects = option_rects(open_menu, len(STATS) if open_menu is stat_menu else len(LIFE))
+                    rects = option_rects(open_menu, len(STATS) if open_menu is stat_menu else len(LIFE) + 1)
                     picked = next((i for i, rect in enumerate(rects) if rect.collidepoint(event.pos)), None)
                 if picked is not None and open_menu is life_menu:
                     # Check or uncheck it. The list stays open to pick more
-                    key = LIFE[picked].key
+                    if picked == 0:
+                        shown = [] if len(shown) == len(LIFE) else [life.key for life in LIFE]
+                        continue
+                    key = LIFE[picked - 1].key
                     shown = [life.key for life in LIFE if (life.key in shown) != (life.key == key)]
                     continue
                 if picked is not None:
@@ -654,7 +680,7 @@ def run_window(messages, theme):
         size = max(screen.get_width(), MIN_SIZE[0]), max(screen.get_height(), MIN_SIZE[1])
         if changed or drawn != (mouse, size):
             drawn = mouse, size
-            summary_rect = Rect(12, size[1] - 56, size[0] - 24, 46)
+            summary_rect = Rect(12, size[1] - 74, size[0] - 24, 64)
             chart_rect = Rect(12, 46, size[0] - 24, summary_rect.top - 54)
             legend_rect = Rect(chart_rect.right - 158, chart_rect.top + 32, 152, chart_rect.height - 40)
             plot = Rect(chart_rect.left + 46, chart_rect.top + 32, legend_rect.left - chart_rect.left - 56, chart_rect.height - 56)
@@ -676,7 +702,8 @@ def run_window(messages, theme):
             draw_summary()
             names = [life.name for life in LIFE if life.key in shown]
             draw_menu(stat_menu, stat, STATS, [stat], mouse)
-            label = "Everything" if len(names) == len(LIFE) else ", ".join(names) or "Nothing"
-            draw_menu(life_menu, label, [life.name for life in LIFE], names, mouse, boxes=True)
+            if len(names) == len(LIFE): names = [EVERYTHING] + names
+            label = EVERYTHING if EVERYTHING in names else f"{len(names)} kinds of life" if len(names) > 2 else ", ".join(names) or "Nothing"
+            draw_menu(life_menu, label, [EVERYTHING] + [life.name for life in LIFE], names, mouse, boxes=True)
             display.update()
         clock.tick(FPS)

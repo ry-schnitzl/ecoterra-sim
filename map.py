@@ -1,15 +1,19 @@
 import math
 import random
-from collections import Counter
+from collections import Counter, defaultdict
 
 import numpy as np
 
 import cfg
 from entities.algae import Algae
+from entities.dolphin import Dolphin, Stingray
 from entities.fish import Fish
 from entities.forest import Forest
+from entities.jellyfish import Jellyfish
 from entities.rock import Rock
 from entities.sessile_ocean_life import SessileOceanLife
+from entities.shark import Alligator, Shark
+from entities.whale import Whale
 from terrain_generation import TerrainGenerator
 from pygame import Vector2
 from terrain_generation import Simplex2D
@@ -72,6 +76,9 @@ class MapData:
         # The moving entity on each (x, y) that has one, and the color and level of the algae on each tile as one number, or 0
         # where there are none, so that they can be found quickly
         self.moving = {}
+        # The moving entities of each class, such as Fish. These are the keys of a dictionary, which keeps them in order and can
+        # remove any of them quickly
+        self.moving_by_type = defaultdict(dict)
         # How many ticks the map has been updated for, and which moving entities want to move on which later tick
         self.ticks = 0
         self.moves = {}
@@ -112,7 +119,9 @@ class MapData:
         if any(entity.overlaps(other) for other in chunk): return ADD_OCCUPIED
         chunk.append(entity)
         tile = int(entity.position.x), int(entity.position.y)
-        if entity.is_moving: self.moving[tile] = entity
+        if entity.is_moving:
+            self.moving[tile] = entity
+            self.moving_by_type[type(entity)][entity] = None
         else: self.occupied[tile] = True
         entity.on_map = True
         group = self.entities.setdefault(entity.tick_chance, [])
@@ -127,7 +136,9 @@ class MapData:
         """Take an entity off the map."""
         self.get_chunk(entity.position).remove(entity)
         tile = int(entity.position.x), int(entity.position.y)
-        if entity.is_moving: del self.moving[tile]
+        if entity.is_moving:
+            del self.moving[tile]
+            del self.moving_by_type[type(entity)][entity]
         else: self.occupied[tile] = False
         entity.on_map = False
         # Move the last entity of the group into the removed one's place, which is much faster than shifting the
@@ -257,8 +268,8 @@ class MapData:
         SessileOceanLife.populate(self, graphics)
 
         graphics.set_message("Releasing the Fish . . .")
-        Algae.populate(self)
-        Fish.populate(self)
+        # The big ones come first, because algae and fish take up many of the tiles
+        for kind in (Whale, Dolphin, Stingray, Shark, Alligator, Jellyfish, Algae, Fish): kind.populate(self)
         # Life that the world starts with wasn't born
         self.births.clear()
         self.deaths.clear()

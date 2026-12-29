@@ -1,7 +1,10 @@
 import math
 from typing import NamedTuple
 
-from pygame import Vector2
+from pygame import Vector2, time
+
+# How long something still counts as being attacked after it was last hurt, in milliseconds
+ATTACKED_TIME = 2500
 
 
 class Detail(NamedTuple):
@@ -33,9 +36,13 @@ class Entity:
     # How much health it has when it isn't hurt. With less than this, a health bar is drawn above it
     max_health = 100
 
-    def __init__(self, position, health=100):
+    # When it was last hurt, or None if it never was
+    attacked_at = None
+
+    def __init__(self, position, health=None):
+        """health: how much it has left, or None for all of its max_health."""
         self.position = Vector2(position)
-        self.health = health
+        self.health = self.max_health if health is None else health
         # The counter is on the class, so that every entity gets a different id
         self.id = Entity.next_id
         Entity.next_id += 1
@@ -77,6 +84,18 @@ class Entity:
         """How the entity updates. It is called on a tick_chance share of the simulation ticks, picked at random.
         Entities that change over time override this."""
         pass
+
+    def take_damage(self, map, amount):
+        """Lose health to an attack, and die when it runs out. Returns whether it died."""
+        self.health -= amount
+        self.attacked_at = time.get_ticks()
+        if self.health > 0: return False
+        map.remove_entity(self)
+        return True
+
+    def is_attacked(self):
+        """Whether it was hurt a moment ago."""
+        return self.attacked_at is not None and time.get_ticks() - self.attacked_at < ATTACKED_TIME
 
     def images(self, graphics, offset=Vector2(0, 0)):
         """The images to draw for the entity, as a list of (base, image, position). base is how far down the screen the

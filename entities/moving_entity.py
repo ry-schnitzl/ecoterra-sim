@@ -2,6 +2,7 @@
 
 Moving entities are in a layer above the others. They can be on the same tile as things that stay in place, such as kelp
 and rocks, but only one moving entity fits on a tile. What each kind does with its moves is in its own file."""
+import functools
 import math
 import os
 import random
@@ -20,13 +21,24 @@ SPRITE_SIZE = 16
 
 # The (dx, dy) of the 8 tiles around a tile
 NEIGHBORS = [(dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy]
-# How long something still counts as being attacked after it was last hurt, in milliseconds
-ATTACKED_TIME = 2500
 # How many ticks the game runs each second, for showing times in seconds
 TICKS_PER_SECOND = 60
 # The shortest a tick can take, in milliseconds. The game's clock rounds down to whole ones, so it can run a little faster
 # than TICKS_PER_SECOND
 SHORTEST_TICK = 1000 // TICKS_PER_SECOND
+
+
+@functools.lru_cache
+def offsets_within(distance):
+    """The (dx, dy) of every tile within a distance in any direction, from the closest to the farthest, without (0, 0)."""
+    reach = range(-distance, distance + 1)
+    return sorted(((dx, dy) for dx in reach for dy in reach if dx or dy), key=lambda offset: math.hypot(*offset))
+
+
+def way_to(map, start, end):
+    """The (dx, dy) of the shortest way between two positions. The map wraps around, so it can go past the edges."""
+    width, height = map.dim
+    return (end[0] - start[0] + width / 2) % width - width / 2, (end[1] - start[1] + height / 2) % height - height / 2
 
 
 def is_sea(map, x, y):
@@ -66,7 +78,7 @@ class MovingEntity(Entity):
     scaled_sprites = {}
     scaled_zoom = None
 
-    def __init__(self, position, level=1, age=0, lifetime=0, health=100):
+    def __init__(self, position, level=1, age=0, lifetime=0, health=None):
         super().__init__((int(position[0]), int(position[1])), health)
         self.level = level
         self.age = age
@@ -79,8 +91,10 @@ class MovingEntity(Entity):
         self.glide_length = 0
         # The tick when it has finished gliding, so that the simulation can wait for that without depending on the clock
         self.arrives_at = 0
-        # When it was last hurt, or None if it never was
-        self.attacked_at = None
+        # Where it glides from and how many ticks that takes, for the simulation. This is worked out from ticks instead of the
+        # clock, so that the simulation goes the same way at any speed
+        self.moved_from = (0.0, 0.0)
+        self.glide_ticks = 1
 
     @property
     def level(self):
@@ -97,7 +111,7 @@ class MovingEntity(Entity):
         wait = max(0, self.next_move - map.ticks)
         return super().details(map) + [
             Detail.count("Level", self._level, self.max_level),
-            Detail.count("Age", self.age, self.full_age),
+            *([Detail.count("Age", self.age, self.full_age)] if self.age_chance else []),
             *([Detail.count("Lifetime", self.lifetime, self.full_lifetime)] if self.lifetime_chance else []),
             Detail("Could move at" if self.is_staying(map) else "Moves at", f"tick {self.next_move:,}"),
             Detail("Time until then", f"{wait:,} ticks ({wait / TICKS_PER_SECOND:.1f} s)")]
@@ -117,10 +131,23 @@ class MovingEntity(Entity):
         if self.roll(self.lifetime_chance):
             self.lifetime += 1
             if self.lifetime >= self.full_lifetime:
-                map.remove_entity(self)
+                self.die_of_age(map)
                 return
         if self.roll(self.age_chance): self.get_older(map)
         if self.health < self.max_health and self.roll(self.heal_chance): self.health += 1
+
+    def die_of_age(self, map):
+        """Called when its lifetime is full."""
+        map.remove_entity(self)
+
+    def others_within(self, map, distance):
+        """The others of its class within a distance in tiles in any direction, as a list of (dx, dy, other). This looks at all
+        of them on the map, so it is for classes that there aren't many of, or for things that happen rarely."""
+        found = []
+        for other in map.moving_by_type[type(self)]:
+            dx, dy = way_to(map, self.position, other.position)
+            if other is not self and abs(dx) <= distance and abs(dy) <= distance: found.append((int(dx), int(dy), other))
+        return found
 
     def plan_move(self, map, soon=False):
         """Choose when to move next: a random time between the shortest and longest after the last move, or with soon, as early
@@ -158,18 +185,6 @@ class MovingEntity(Entity):
         self.glide(map, left - x, top - y)
         return True
 
-    def take_damage(self, map, amount):
-        """Lose health to an attack, and die when it runs out. Returns whether it died."""
-        self.health -= amount
-        self.attacked_at = time.get_ticks()
-        if self.health > 0: return False
-        map.remove_entity(self)
-        return True
-
-    def is_attacked(self):
-        """Whether it was hurt a moment ago."""
-        return self.attacked_at is not None and time.get_ticks() - self.attacked_at < ATTACKED_TIME
-
     def place_young(self, map, young):
         """Put a new entity on a random open tile next to this one, gliding out of it. Returns whether there was room."""
         x, y = int(self.position.x), int(self.position.y)
@@ -189,11 +204,22 @@ class MovingEntity(Entity):
         self.glide_from = dx + old_x, dy + old_y
         self.glide_start = time.get_ticks()
         self.glide_length = self.glide_time * max(1.0, math.hypot(*self.glide_from))
-        self.arrives_at = map.ticks + math.ceil(self.glide_length / SHORTEST_TICK)
+        left = self.share_left(map)
+        self.moved_from = dx + self.moved_from[0] * left, dy + self.moved_from[1] * left
+        self.glide_ticks = math.ceil(self.glide_time * max(1.0, math.hypot(*self.moved_from)) / SHORTEST_TICK)
+        self.arrives_at = map.ticks + self.glide_ticks
+
+    def share_left(self, map):
+        """How much of its glide is left, from 1 to 0, going by the ticks of the simulation."""
+        return max(0, self.arrives_at - map.ticks) / self.glide_ticks
 
     def has_arrived(self, map):
         """Whether it has finished gliding to its tile."""
         return map.ticks >= self.arrives_at
+
+    def tiles_left(self, map):
+        """How many tiles it still has to glide, going by the ticks of the simulation."""
+        return math.hypot(*self.moved_from) * self.share_left(map)
 
     def glide_offset(self):
         """How far it is from its tile on the screen, in tiles."""
@@ -201,6 +227,20 @@ class MovingEntity(Entity):
         if passed >= self.glide_length: return 0.0, 0.0
         left = 1 - passed / self.glide_length
         return self.glide_from[0] * left, self.glide_from[1] * left
+
+    def make_floats(self, count, bob_time):
+        """Choose how a number of sprites float, for bobbing_images: where each is in the tile, whether it is mirrored, how long
+        it takes to bob up and down, from the range bob_time in milliseconds, and where in that it starts."""
+        return [(random.uniform(0.25, 0.75), random.uniform(0.3, 0.7), random.random() < 0.5, random.uniform(*bob_time),
+                 random.random()) for _ in range(count)]
+
+    def bobbing_images(self, graphics, offset, floats, sizes, column, tiles, height):
+        """The images of sprites that slowly go height tiles up and down, one for each of sizes, which are SMALL or LARGE."""
+        now = time.get_ticks()
+        glide_x, glide_y = self.glide_offset()
+        return [self.sprite_image(graphics, offset, x + glide_x, y + glide_y + height * math.sin(math.tau * (now / bob_time + start)),
+                                  column, size, flipped, tiles)
+                for size, (x, y, flipped, bob_time, start) in zip(sizes, floats)]
 
     def health_bar_spot(self, graphics, offset, images):
         # Always the top of its tile, so that the bar glides along with it but doesn't shake as its sprites swim around

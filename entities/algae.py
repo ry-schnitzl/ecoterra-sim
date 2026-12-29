@@ -4,7 +4,7 @@ import random
 
 import numpy as np
 
-from pygame import Vector2, time
+from pygame import Vector2
 
 import cfg
 from entities.entity import Detail
@@ -94,10 +94,7 @@ class Algae(MovingEntity):
         options: the same as for MovingEntity."""
         super().__init__(position, **options)
         self.color = COLORS.index(color) if isinstance(color, str) else color
-        # Where each of its sprites is in the tile, whether it is mirrored, how long it takes to bob up and down, and where in
-        # that it starts
-        self.floats = [(random.uniform(0.25, 0.75), random.uniform(0.3, 0.7), random.random() < 0.5,
-                        random.uniform(*BOB_TIME), random.random()) for _ in SPRITES_AT_LEVEL[-1]]
+        self.floats = self.make_floats(len(SPRITES_AT_LEVEL[-1]), BOB_TIME)
 
     def description(self):
         return f"{COLORS[self.color]} algae, level {self._level}"
@@ -199,9 +196,5 @@ class Algae(MovingEntity):
 
     def images(self, graphics, offset=Vector2(0, 0)):
         if graphics.scale < MIN_SCALE: return []
-        now = time.get_ticks()
-        glide_x, glide_y = self.glide_offset()
-        return [self.sprite_image(graphics, offset, x + glide_x,
-                                  y + glide_y + BOB_HEIGHT * math.sin(math.tau * (now / bob_time + start)),
-                                  FIRST_COLUMN + self.color, size, flipped, SPRITE_TILES)
-                for size, (x, y, flipped, bob_time, start) in zip(SPRITES_AT_LEVEL[self._level - 1], self.floats)]
+        return self.bobbing_images(graphics, offset, self.floats, SPRITES_AT_LEVEL[self._level - 1],
+                                   FIRST_COLUMN + self.color, SPRITE_TILES, BOB_HEIGHT)
