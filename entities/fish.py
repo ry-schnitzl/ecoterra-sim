@@ -57,8 +57,8 @@ CROWDED_DISTANCE = 7
 # takes about 17 seconds at level 1, and 7.5 seconds at level 5
 BITE_DAMAGE_AT_LEVEL = [3, 4, 5, 6, 7]
 
-# How many schools a new world starts with for every 1000 tiles of sea
-SCHOOLS_PER_1000 = 8
+# How many schools a new world starts with for every 1000 tiles of sea. This is about how many they settle at after a few hours
+SCHOOLS_PER_1000 = 45
 
 
 class Fish(Hunter):

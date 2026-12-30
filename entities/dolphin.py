@@ -61,14 +61,13 @@ class GroupHunter(Hunter):
 
     sight = 9
     bite_damage = 15
-    # It gets hungry after about 6 minutes, and loses a level every 4 minutes after that
-    full = 1080
+    # It gets hungry after about 12 minutes, and loses a level every 4 minutes after that
+    full = 2160
     hunger_chance = 1 / 20
     starving = -720
 
-    # How far away leaders of other groups keep a group from splitting, in tiles. With 55, there were so many that shellfish slowly
-    # ran low
-    territory = 70
+    # How far away leaders of other groups keep a group from splitting, in tiles
+    territory = 45
     # How many groups a new world starts with for every 1000 tiles of sea
     groups_per_1000 = 0.09
 
@@ -197,7 +196,9 @@ class Dolphin(GroupHunter):
     column = 6
     sprite_tiles = 0.6
     prey = (Fish,)
+    # It prefers fish, and only eats shellfish after it couldn't find any for a minute
     floor_prey = SHELLFISH
+    floor_patience = 0.25
 
 
 class Stingray(GroupHunter):

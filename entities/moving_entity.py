@@ -51,7 +51,8 @@ class MovingEntity(Entity):
 
     Its counters go up at random: each tick, it has a chance to count towards its age and its lifetime. It moves after a
     random time between the shortest and the longest in move_time.
-    position is always the tile it is on for the simulation. On the screen it glides there from the tile it left."""
+    position is always the tile it is on for the simulation. On the screen it glides there from the tile it left. It never moves on
+    before it has arrived there."""
 
     is_moving = True
     # Images can be this many tiles away from the entity's tile while it glides to it, and they hang over a little
@@ -151,14 +152,19 @@ class MovingEntity(Entity):
 
     def plan_move(self, map, soon=False):
         """Choose when to move next: a random time between the shortest and longest after the last move, or with soon, as early
-        as that allows."""
+        as that allows. It waits longer if it is still gliding by then."""
         shortest, longest = self.move_time
         wait = shortest if soon else random.randint(shortest, longest)
-        self.next_move = max(self.last_move + wait, map.ticks + 1)
+        self.next_move = max(self.last_move + wait, self.arrives_at, map.ticks + 1)
         map.moves.setdefault(self.next_move, []).append(self)
 
     def start_move(self, map):
         """Called by the map when it is time to move."""
+        if not self.has_arrived(map):
+            # It started gliding after its move was planned, like new young do
+            self.next_move = self.arrives_at
+            map.moves.setdefault(self.next_move, []).append(self)
+            return
         self.last_move = map.ticks
         self.move(map)
         self.plan_move(map)

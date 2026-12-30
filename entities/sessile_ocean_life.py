@@ -139,9 +139,9 @@ SPONGE_AGE_CHANCE = 0.002
 
 SPECIES = [
     # High ocean tiles: shellfish and sea grass
-    Species("white_clam", STILL, 2, 0, rotates=True, sprite_scale=0.5, min_scale=SHELL_MIN_SCALE, age_chance=SHELL_AGE_CHANCE, young=2, has_spread_gene=True, depth=(27, 31), river_quality=0.9, crowded_density=0.25),
-    Species("brown_oyster", STILL, 2, 2, rotates=True, sprite_scale=0.5, min_scale=SHELL_MIN_SCALE, age_chance=SHELL_AGE_CHANCE, young=2, has_spread_gene=True, depth=(26, 31), river_quality=0.9, lifetime=120),
-    Species("black_mussel", STILL, 2, 4, rotates=True, sprite_scale=0.5, min_scale=SHELL_MIN_SCALE, age_chance=SHELL_AGE_CHANCE, young=2, has_spread_gene=True, depth=(23, 31), river_quality=0.9, crowded_density=0.35),
+    Species("white_clam", STILL, 2, 0, rotates=True, sprite_scale=0.5, min_scale=SHELL_MIN_SCALE, age_chance=SHELL_AGE_CHANCE, young=2, has_spread_gene=True, depth=(27, 31), river_quality=0.9, lifetime=125, crowded_density=0.25),
+    Species("brown_oyster", STILL, 2, 2, rotates=True, sprite_scale=0.5, min_scale=SHELL_MIN_SCALE, age_chance=SHELL_AGE_CHANCE, young=2, has_spread_gene=True, depth=(26, 31), river_quality=0.9, lifetime=150),
+    Species("black_mussel", STILL, 2, 4, rotates=True, sprite_scale=0.5, min_scale=SHELL_MIN_SCALE, age_chance=SHELL_AGE_CHANCE, young=2, has_spread_gene=True, depth=(23, 31), river_quality=0.9, lifetime=125, crowded_density=0.35),
     Species("light_sea_grass", ANIMATED, 0, 14, 32, sprites_at_level=MANY, sprite_gap=None, depth=(25, 30), river_quality=0.9, age_to_grow=70, lifetime=85, crowded_density=0.4),
     Species("green_sea_grass", ANIMATED, 0, 10, 32, sprites_at_level=MANY, sprite_gap=None, depth=(24, 29), river_quality=0.9, age_to_grow=80, lifetime=90, crowded_density=0.4),
     Species("dark_sea_grass", ANIMATED, 0, 12, 32, sprites_at_level=MANY, sprite_gap=None, depth=(22, 27), river_quality=0.9, age_to_grow=80, lifetime=90, crowded_density=0.4),

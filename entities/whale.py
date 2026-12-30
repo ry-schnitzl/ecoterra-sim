@@ -32,8 +32,10 @@ class Whale(Hunter):
     sprite_tiles = WHALE_TILES
     # Its images reach farther out of its tile than those of others
     draw_margin = 9
-    # It glides a tile in 12 seconds, and then goes on to the next one right away
+    # It glides a tile in 12 seconds, or 17 seconds diagonally. It only looks for the next one once it is there, after a short pause,
+    # in ticks
     glide_time = 12000
+    pause = (30, 90)
 
     prey = (Algae,)
     sight = 10
@@ -41,6 +43,7 @@ class Whale(Hunter):
     full = 1800
     hunger_chance = 1 / 20
     starving = -1800
+    can_starve = False
     # It lives for about 2.5 hours
     lifetime_chance = 100 / 540000
     full_lifetime = 100
@@ -61,10 +64,6 @@ class Whale(Hunter):
 
     # ---- simulation ----
 
-    def starve(self, map):
-        self.hunger = 0
-        self.level -= 1
-
     def die_of_age(self, map):
         """Leave its body behind, with the health that it had."""
         map.remove_entity(self)
@@ -74,8 +73,10 @@ class Whale(Hunter):
         # It eats when it moves, see move
         pass
 
-    def is_restless(self, map):
-        return True
+    def plan_move(self, map, soon=False):
+        # If it moved on before it arrived, its sprites would fall farther and farther behind
+        self.next_move = max(self.arrives_at, map.ticks) + random.randint(*self.pause)
+        map.moves.setdefault(self.next_move, []).append(self)
 
     def is_staying(self, map):
         return False

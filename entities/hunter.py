@@ -52,7 +52,7 @@ def floor_appeal(appeal_of):
 class Hunter(MovingEntity):
     """Something that hunts. Its hunger is full after eating and for new young, and counts down with a hunger_chance each tick. It
     looks for food once it is 0, and it keeps falling until it eats. At starving it loses a level and starts again from 0, and at
-    level 1 it dies.
+    level 1 it dies, unless can_starve is False.
 
     Kinds of it set the numbers below, and override finish_meal for how they grow and reproduce, and roam for where they go while
     there is nothing to hunt."""
@@ -67,6 +67,9 @@ class Hunter(MovingEntity):
     # The classes it eats, the indexes of the species on the sea floor that it eats, and whether it prefers dead whales over them
     prey = ()
     floor_prey = frozenset()
+    # For kinds that would rather eat something else than what is on the sea floor: how far they starve before they take it, as a share
+    # of the way to losing a level. With 0 it is as good as the rest
+    floor_patience = 0
     likes_carcasses = False
     # Which tiles it prefers while it roams. A tile is picked 1 + its appeal times as often as one without any. There
     # is one for each species on the sea floor, made with floor_appeal(), one for shallow water, and one for tiles with nothing on them
@@ -79,6 +82,7 @@ class Hunter(MovingEntity):
     full = 750
     hunger_chance = 1 / 20
     starving = -150
+    can_starve = True
 
     # The sprites drawn at each level, their column in the sheet, and how many tiles wide they are
     sprites_at_level = [(SMALL,)]
@@ -144,10 +148,10 @@ class Hunter(MovingEntity):
         self.feed(map)
 
     def starve(self, map):
-        """Lose a level, or die at level 1."""
+        """Lose a level, or die at level 1 if it can."""
         self.hunger = 0
-        if self._level == 1: map.remove_entity(self)
-        else: self.level -= 1
+        if self._level > 1: self.level -= 1
+        elif self.can_starve: map.remove_entity(self)
 
     def feed(self, map):
         """Attack the prey next to it, if there is any."""
@@ -194,11 +198,15 @@ class Hunter(MovingEntity):
             # It leaves other food alone to go to a dead whale
             if self.carcasses_in_sight(map): return None
         found = [entity for entity in around if isinstance(entity, self.prey)]
-        if self.floor_prey:
+        if self.takes_floor_prey() and not (found and self.floor_patience):
             # It can be right above things on the sea floor
             tiles = [(x + dx, y + dy) for dx, dy in NEIGHBORS + [(0, 0)] if self.is_floor_prey(map, x + dx, y + dy)]
             found += [entity for tile in tiles for entity in map.entities_on_tile(*tile) if isinstance(entity, SessileOceanLife)]
         return random.choice(found) if found else None
+
+    def takes_floor_prey(self):
+        """Whether it is hungry enough to eat things on the sea floor."""
+        return bool(self.floor_prey) and self.hunger <= self.starving * self.floor_patience
 
     def is_floor_prey(self, map, x, y):
         """Whether something it eats is on the sea floor of a tile. The grid has the index of the species + 1."""
@@ -212,12 +220,18 @@ class Hunter(MovingEntity):
         return sorted(((int(dx), int(dy)) for dx, dy in ways if max(abs(dx), abs(dy)) <= CARCASS_SIGHT), key=lambda way: math.hypot(*way))
 
     def food_in_sight(self, map):
-        """The (dx, dy) of everything it notices that it could eat, from the closest to the farthest. Dead whales come first."""
+        """The (dx, dy) of everything it notices that it could eat, from the closest to the farthest. Dead whales come first, and
+        the sea floor comes last if it would rather eat something else."""
         if self.likes_carcasses: yield from self.carcasses_in_sight(map)
         x, y = int(self.position.x), int(self.position.y)
+        takes_floor = self.takes_floor_prey()
+        is_mixed = takes_floor and not self.floor_patience
         for dx, dy in offsets_within(self.sight):
             if (isinstance(map.moving_on_tile(x + dx, y + dy), self.prey)
-                    or self.floor_prey and self.is_floor_prey(map, x + dx, y + dy)): yield dx, dy
+                    or is_mixed and self.is_floor_prey(map, x + dx, y + dy)): yield dx, dy
+        if takes_floor and not is_mixed:
+            for dx, dy in offsets_within(self.sight):
+                if self.is_floor_prey(map, x + dx, y + dy): yield dx, dy
 
     def plan_move(self, map, soon=False):
         """While it is restless, it moves again as soon as it arrives, so that it never stops looking."""

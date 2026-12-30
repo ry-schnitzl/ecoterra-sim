@@ -1,9 +1,10 @@
-"""Sharks and alligators: slow hunters that live alone and eat fish."""
+"""Sharks and alligators: slow hunters that live alone. Sharks eat dolphins and stingrays, and alligators eat fish and stingrays."""
 import random
 
 import numpy as np
 
 import cfg
+from entities.dolphin import Dolphin, Stingray
 from entities.fish import Fish
 from entities.hunter import Hunter
 from entities.moving_entity import LARGE, SMALL
@@ -26,7 +27,6 @@ class SolitaryHunter(Hunter):
     move_time = (1200, 2100)
     glide_time = 9000
 
-    prey = (Fish,)
     likes_carcasses = True
     sight = 8
     bite_damage = 25
@@ -37,7 +37,7 @@ class SolitaryHunter(Hunter):
 
     # How far away others of its kind keep it from having young, in tiles, and how many a new world starts with for every 1000
     # tiles of sea
-    territory = 35
+    territory = 20
     per_1000 = 0.35
 
     def finish_meal(self, map):
@@ -62,7 +62,16 @@ class SolitaryHunter(Hunter):
 
 class Shark(SolitaryHunter):
     column = 5
+    prey = (Dolphin, Stingray)
+    # Its prey is hard to find, so it notices it from farther away. It gets hungry after about 12 minutes, and loses a level every 12
+    # minutes after that. Without this, sharks died out in some worlds
+    sight = 16
+    full = 2160
+    starving = -2160
 
 
 class Alligator(SolitaryHunter):
     column = 8
+    prey = (Fish, Stingray)
+    # It gets hungry after about 18 minutes
+    full = 3240

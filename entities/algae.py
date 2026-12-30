@@ -35,8 +35,9 @@ CLUMPING = 4
 BOB_HEIGHT = 0.07
 BOB_TIME = (5000, 8000)
 
-# How many clumps a new world starts with for every 1000 tiles of sea, and the fewest and most algae in each
-CLUMPS_PER_1000 = 7
+# How many clumps a new world starts with for every 1000 tiles of sea, and the fewest and most algae in each.
+# This gives about 53 algae for every 1000 tiles, which is about how many they settle at
+CLUMPS_PER_1000 = 11.5
 CLUMP_SIZE = (3, 8)
 
 
