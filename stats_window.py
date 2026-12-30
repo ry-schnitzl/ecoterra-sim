@@ -1,68 +1,193 @@
-"""A second window that charts the forests while the game runs.
+"""A second window with the stats of everything that lives while the game runs.
+
+One menu picks the stat: population, population by type or level, births and deaths, or tiles taken up. Another picks which
+kinds of life to show it for. Only sea floor life is split into types, such as coral and kelp. They all share one graph. Their numbers are very different, so it has a logarithmic scale
+unless that is turned off. Scrolling zooms in on a part of the time, or on a part of the values over the axis or with Shift.
 
 The window runs in its own process, so drawing it never slows the game down. The game sends it a small summary every
-few ticks through a queue: how many forests each biome has, and for each cell of a coarse grid over the map, how many
-forests it has and which biome has the most of them. That grid becomes the density map.
+few ticks through a queue, with the numbers behind all the stats.
 """
 import bisect
 import math
 import multiprocessing
 import queue
+from collections import Counter
+from dataclasses import dataclass
 
 import numpy as np
 
 import cfg
-from entities.forest import FOREST_BIOMES, MAX_LEVEL, Forest
+from entities.algae import Algae
+from entities.dolphin import Dolphin, Stingray
+from entities.fish import Fish
+from entities.forest import MAX_LEVEL as FOREST_LEVELS, Forest
+from entities.jellyfish import Jellyfish
+from entities.sessile_ocean_life import MAX_LEVEL as FLOOR_LEVELS, SPECIES, SPECIES_INDEX, SessileOceanLife
+from entities.shark import Alligator, Shark
+from entities.whale import Whale
 
 # The game sends a summary every this many ticks
 SAMPLE_EVERY = 10
-# The density map has at most this many cells across, each covering a square of tiles
-DENSITY_CELLS = 100
-# When the history gets longer than this, every other sample is dropped, so long runs keep their whole history
+# When the history gets longer than this, every other sample is dropped, and later samples are kept half as often. That way,
+# long runs keep their whole history, evenly spread
 MAX_SAMPLES = 1000
+# Births and deaths are charted per minute, averaged over the last RATE_TIME ticks, which are 5 minutes. A shorter time would
+# make the lines jump up and down
+TICKS_PER_MINUTE = 3600
+RATE_TIME = 5 * TICKS_PER_MINUTE
 
-WINDOW_SIZE = (820, 540)
+WINDOW_SIZE = (600, 440)
+# The window can be made smaller or bigger, but the graph needs at least this much room
+MIN_SIZE = (520, 370)
 FPS = 30
 
 # Colors that aren't part of the loading bar's theme. Small text uses dark ink, because the theme's gold is too light
 # to read at small sizes, and the plots have a near-white background so the colored lines stand out
-LINE = (47, 122, 42)
 INK = (50, 50, 60)
 GRID = (184, 188, 199)
 PLOT = (245, 246, 250)
 TOOLTIP = (255, 255, 255)
 TOOLTIP_BORDER = (150, 154, 165)
-# The color of land with no forests on the density map. Cells fade from it to their biome's color as they fill up
-EMPTY_LAND = (235, 232, 174)
 
 
 def hex_color(code):
     return tuple(int(code[i:i + 2], 16) for i in (1, 3, 5))
 
 
-# One color for each forest level, from level 1 to 5. Levels are ordered, so they run from light to dark green
-LEVEL_COLORS = [hex_color(code) for code in ["#87b843", "#5c9f36", "#3a852d", "#256a27", "#134a1b"]]
+def shades(color, count):
+    """A color from light to dark, for the levels of a kind of life."""
+    mixed = []
+    for i in range(count):
+        # From halfway to white, to almost halfway to black
+        amount = 0.5 - 0.95 * i / (count - 1)
+        mixed.append(tuple(round(c + (255 - c) * amount if amount > 0 else c * (1 + amount)) for c in color))
+    return mixed
 
-# One color for each biome that can grow forests, in biome order, used by both the chart and the density map.
-# They are picked so that biomes next to each other in the legend are easy to tell apart, including with color
-# blindness, but 13 colors are too many for every pair to be: some lines, such as Rainforest and Thornforest, can
-# look alike. Hovering highlights a single biome and lists every biome by name, so no line has to be told by color alone
-BIOME_COLORS = [hex_color(code) for code in [
-    "#6a4ce2",  # Generic: violet
-    "#d99400",  # Desert: gold
-    "#8a4f17",  # Scrubland: brown
-    "#00897a",  # Montane: teal
-    "#ee7fac",  # Mediterranean: pink
-    "#6f7d00",  # Steppe: olive
-    "#257de0",  # Tundra: blue
-    "#f47230",  # Savannah: orange
-    "#c0282e",  # Thornforest: red
-    "#1757ac",  # Taiga: navy
-    "#00b894",  # Tropics: aqua
-    "#008a17",  # Rainforest: green
-    "#a1307e",  # Deciduous: plum
-]]
-assert len(BIOME_COLORS) == FOREST_BIOMES, "Every biome that can grow forests needs a color"
+
+# The types that the species on the sea floor are grouped into: the name, the color of the line, and the species. There are too many
+# types for every pair to look different with color blindness, but neighbors in the legend always look different, and hovering
+# names every line
+FLOOR_TYPES = [
+    ("Shellfish", hex_color("#0a9aa8"), ["white_clam", "brown_oyster", "black_mussel"]),
+    ("Grasses", hex_color("#7f9f1a"), ["light_sea_grass", "green_sea_grass", "dark_sea_grass"]),
+    ("Kelp", hex_color("#8a4f17"), ["gold_kelp", "green_kelp", "brown_kelp"]),
+    ("Coral", hex_color("#e8559a"), ["red_coral", "brain_coral", "table_coral"]),
+    ("Anemone", hex_color("#8560f0"), ["sea_anemone"]),
+    ("Eel", hex_color("#1f4a9f"), ["garden_eel"]),
+    ("Sponge", hex_color("#e07a10"), ["orange_sponge", "pink_sponge", "yellow_sponge"]),
+]
+assert sorted(name for *_, names in FLOOR_TYPES for name in names) == sorted(species.name for species in SPECIES), \
+    "Every species on the sea floor needs to be in one type"
+# The indexes in SPECIES of the species of each type
+FLOOR_TYPE_SPECIES = [[SPECIES_INDEX[name] for name in names] for *_, names in FLOOR_TYPES]
+# The lines of the types on the sea floor are dashed, to tell them apart from the totals of the other kinds of life. These are the
+# lengths in pixels of a dash and the gap after it
+FLOOR_DASHES = (9, 3)
+# Births are solid lines and deaths are dashed, in the color of the kind of life
+DEATH_DASHES = (5, 4)
+
+
+@dataclass(frozen=True)
+class Life:
+    """A kind of life that the window has stats for."""
+    key: str
+    name: str
+    # The class of its entities
+    type: type
+    # One color for each level. Levels are ordered, so they run from light to dark
+    level_colors: list
+    # The color of its total
+    color: tuple
+
+
+# The colors of the totals are picked so that every pair is easy to tell apart, including with color blindness
+LIFE = [
+    Life("forests", "Forests", Forest,
+         [hex_color(code) for code in ["#87b843", "#5c9f36", "#3a852d", "#256a27", "#134a1b"]], hex_color("#00702a")),
+    Life("fish", "Fish", Fish,
+         [hex_color(code) for code in ["#6da7ec", "#3987e5", "#256abf", "#184f95", "#0d366b"]], hex_color("#3987e5")),
+    Life("algae", "Algae", Algae,
+         [hex_color(code) for code in ["#b08fd8", "#8053b5", "#4c2680"]], hex_color("#8a2f9e")),
+    Life("floor", "Sea floor life", SessileOceanLife,
+         [hex_color(code) for code in ["#dd8a4e", "#b35a1c", "#74360a"]], hex_color("#e07a10")),
+]
+LIFE += [Life(kind.__name__.lower(), name, kind, shades(hex_color(code), kind.max_level), hex_color(code)) for kind, name, code in [
+    (Shark, "Sharks", "#174465"), (Alligator, "Alligators", "#33cf7b"), (Dolphin, "Dolphins", "#3a29e9"),
+    (Stingray, "Stingrays", "#ca9dca"), (Whale, "Whales", "#78001b"), (Jellyfish, "Jellyfish", "#ff0891")]]
+for life in LIFE:
+    levels = {Forest: FOREST_LEVELS, SessileOceanLife: FLOOR_LEVELS}.get(life.type) or life.type.max_level
+    assert len(life.level_colors) == levels, f"Every level of {life.name} needs a color"
+# The first option of the menu with the kinds of life, which checks or unchecks all of them
+EVERYTHING = "Everything"
+
+
+@dataclass(frozen=True)
+class Series:
+    """A line in the graph."""
+    life: Life
+    # Its name in the legend, under the name of the kind of life
+    label: str
+    # Its name where the kind of life isn't shown
+    full_name: str
+    color: tuple
+    dashes: tuple | None
+    # Its value at every sample
+    values: list
+
+
+def type_series(life, values):
+    """The lines of a kind of life with one for each of its types. values[sample][type] is the value of a type at that sample."""
+    lines = [list(line) for line in zip(*values)]
+    if life.type is not SessileOceanLife: return [Series(life, life.name, life.name, life.color, None, lines[0])]
+    return [Series(life, name, name, color, FLOOR_DASHES, line) for (name, color, _), line in zip(FLOOR_TYPES, lines)]
+
+
+# The stats to choose from in the first menu
+STATS = POPULATION, BY_TYPE, BY_LEVEL, CHANGES, TILES = [
+    "Population", "Population by type", "Population by level", "Births and deaths", "Tiles taken up"]
+
+
+def available_tiles(map):
+    """How many tiles of the map each type of each kind of life could live on. For the types on the sea floor, those are the tiles
+    that suit at least one of their species. Tiles with rocks don't count for forests and sea floor life. Everything that moves can
+    be anywhere in the sea, and shares it, since only one of them fits on a tile."""
+    growable = map.forest_growable
+    sea = int((map.tile < cfg.beach).sum())
+    habitable = SessileOceanLife.habitat(map).quality > 0
+    return {**{life.key: [sea] for life in LIFE},
+            "forests": [0 if growable is None else int(np.count_nonzero(growable))],
+            "floor": [int(habitable[species].any(axis=0).sum()) for species in FLOOR_TYPE_SPECIES]}
+
+
+def summarize(map):
+    """The numbers behind the stats, as lists for each kind of life:
+    types: how many there are of each type. Only sea floor life has more than one. Everything takes up one tile, so this is also
+        how many tiles they take up.
+    levels: how many there are of each level.
+    changes: how many were born and died since the world was populated."""
+    # Levels change inside the entities, so they are counted there
+    counts = Counter((type(entity), entity.level) for group in map.entities.values() for entity in group)
+    # The grid has the number of the species + 1 on each tile, and 0 where there is nothing
+    floor = SessileOceanLife.habitat(map).grid
+    species = np.bincount(floor[floor > 0] - 1, minlength=len(SPECIES))
+    summary = {}
+    for life in LIFE:
+        levels = [counts[life.type, level] for level in range(1, len(life.level_colors) + 1)]
+        types = [int(species[indexes].sum()) for indexes in FLOOR_TYPE_SPECIES] if life.key == "floor" else [sum(levels)]
+        summary[life.key] = {"types": types, "levels": levels, "changes": [map.births[life.type], map.deaths[life.type]]}
+    return summary
+
+
+def rates_per_minute(ticks, totals):
+    """How much totals went up per minute over the RATE_TIME before each sample.
+    totals[sample][series] is the total of a series since the start of the world, at the tick of that sample."""
+    rates = []
+    for i, tick in enumerate(ticks):
+        start = max(bisect.bisect_right(ticks, tick - RATE_TIME) - 1, 0)
+        # In the first minute, one birth would count as many per minute, so it is averaged over at least a minute
+        minutes = max(tick - ticks[start], TICKS_PER_MINUTE) / TICKS_PER_MINUTE
+        rates.append([round((now - before) / minutes, 1) for now, before in zip(totals[i], totals[start])])
+    return rates
 
 
 class StatsWindow:
@@ -76,40 +201,18 @@ class StatsWindow:
         self.queue.cancel_join_thread()
         self.process = multiprocessing.Process(target=run_window, args=(self.queue, theme), daemon=True)
         self.process.start()
-        self.cell = 1
 
     def send_world(self, map):
-        """Send the parts of a newly generated map that don't change: where forests can grow."""
-        tiles = np.asarray(map.tile)
-        biomes = cfg.get_biome(tiles)
-        valid = (biomes >= 0) & (biomes < FOREST_BIOMES)
-        self.cell = max(1, math.ceil(max(tiles.shape) / DENSITY_CELLS))
-        self.send(("world", self.cells(valid), cfg.biome_name[:FOREST_BIOMES]))
+        """Tell the window that a new world was generated, so that it starts over, and how many tiles each kind of life could
+        live on. The terrain and its rocks don't change, so those are only counted here."""
+        self.send(("world", available_tiles(map)))
 
     def update(self, tick, map, force=False):
-        """Send a summary of the forests every SAMPLE_EVERY ticks, or right away if force is set."""
+        """Send a summary of the populations every SAMPLE_EVERY ticks, or right away if force is set."""
         if tick % SAMPLE_EVERY and not force: return
         # The game keeps running without the stats window, so don't work out summaries that no one will see
         if not self.process.is_alive(): return
-        grid = map.forest_grid
-        counts = np.bincount(grid.ravel(), minlength=FOREST_BIOMES + 1)[1:FOREST_BIOMES + 1]
-        # How many forests are at each level. Levels change inside the forests, so they are counted here
-        levels = [0] * MAX_LEVEL
-        for entity in map.entities.get(Forest.tick_chance, []):
-            if isinstance(entity, Forest): levels[entity.level - 1] += 1
-        # Count each biome's forests in every cell, then keep only the total and the biome with the most
-        per_biome = np.stack([self.cells(grid == biome + 1) for biome in range(FOREST_BIOMES)], axis=2)
-        totals = per_biome.sum(axis=2)
-        dominant = per_biome.argmax(axis=2).astype(np.int8)
-        self.send(("sample", tick, counts.tolist(), levels, totals, dominant))
-
-    def cells(self, mask):
-        """Count the True tiles of a mask in each cell of the density map."""
-        w, h = mask.shape
-        columns, rows = math.ceil(w / self.cell), math.ceil(h / self.cell)
-        padded = np.zeros((columns * self.cell, rows * self.cell), dtype=np.int32)
-        padded[:w, :h] = mask
-        return padded.reshape(columns, self.cell, rows, self.cell).sum(axis=(1, 3))
+        self.send(("sample", tick, summarize(map)))
 
     def send(self, message):
         # If the window was closed there is no one to send to, and if it is behind, it can skip a summary
@@ -118,45 +221,132 @@ class StatsWindow:
         except queue.Full: pass
 
 
+def theme_strip(theme, width, height):
+    """The loading bar's diagonal color bands, drawn the same way as GraphicData.create_loading_bar_cache."""
+    from pygame import Surface, draw
+    colors = theme["bar_colors"]
+    strip = Surface((width, height))
+    strip.fill(colors[0])
+    for i in range(1, len(colors)):
+        start_x = (i - 0.5) / (len(colors) + 1) * width
+        draw.polygon(strip, colors[i], ((start_x, height), (start_x + height, 0), (width, 0), (width, height)))
+    return strip
+
+
+def nice_step(span, smallest):
+    """A round step between gridlines, to get about 4 of them in span. smallest: the smallest difference between two values."""
+    rough = max(span / 4, smallest)
+    magnitude = 10 ** math.floor(math.log10(rough))
+    return next(m * magnitude for m in (1, 2, 5, 10) if m * magnitude >= rough * 0.999)
+
+
+def to_scale(value, log, unit):
+    """Where a value is on the axis. The logarithmic scale is of the number of units + 1, because the logarithm of 0 doesn't
+    exist. unit: the size of value that the logarithmic scale starts to spread out at."""
+    return np.log10(np.asarray(value) / unit + 1.0) if log else np.asarray(value, dtype=float)
+
+
+def from_scale(position, log, unit):
+    return (10 ** position - 1) * unit if log else position
+
+
+def gridlines(low, high, log, smallest, unit):
+    """The values to draw gridlines at, for an axis from low to high on the scale of to_scale."""
+    if log:
+        powers = [10 ** i * unit for i in range(math.ceil(high) + 1)]
+        for values in ([0] + powers, [0] + [m * power for power in powers for m in (1, 2, 5)]):
+            values = [value for value in values if low <= to_scale(value, log, unit) <= high]
+            if len(values) >= 4: return values
+    # Zoomed in this far, a logarithmic scale is almost even
+    start, end = from_scale(low, log, unit), from_scale(high, log, unit)
+    step = nice_step(end - start, smallest)
+    return [i * step for i in range(math.ceil(start / step - 1e-9), math.floor(end / step + 1e-9) + 1)]
+
+
+def number(value, percent=False):
+    """A number with at most one decimal, or a percentage with at most two."""
+    if not percent: return f"{value:,.1f}".removesuffix(".0")
+    if 0 < value < 0.005: return "<0.01%"
+    return f"{value:.2f}".rstrip("0").rstrip(".") + "%"
+
+
+def split_dashes(points, dashes):
+    """Cut a line, as an array of points, into the lines of its dashes."""
+    lengths = np.concatenate(([0], np.cumsum(np.hypot(*np.diff(points, axis=0).T))))
+    pieces, start, part = [], 0, 0
+    while start < lengths[-1]:
+        end = min(start + dashes[part % len(dashes)], lengths[-1])
+        if part % 2 == 0:
+            ends = np.column_stack([np.interp((start, end), lengths, points[:, axis]) for axis in (0, 1)])
+            inside = points[np.searchsorted(lengths, start, "right"):np.searchsorted(lengths, end, "left")]
+            pieces.append(np.vstack((ends[:1], inside, ends[1:])))
+        start, part = end, part + 1
+    return pieces
+
+
+def zoom_range(view, limits, center, factor, smallest):
+    """Make the range view longer by factor, keeping center at the same place in it. It stays inside limits and at least
+    smallest long. Returns None if it is all of limits, which means that it isn't zoomed in."""
+    (low, high), (first, last) = view, limits
+    span = max((high - low) * factor, smallest)
+    if span >= last - first: return None
+    return move_range((center - (center - low) / (high - low) * span, span), limits)
+
+
+def move_range(start_and_span, limits):
+    start, span = start_and_span
+    start = min(max(start, limits[0]), limits[1] - span)
+    return start, start + span
+
+
 def run_window(messages, theme):
     """The stats window's own loop. Runs in a separate process until its window is closed."""
     import pygame
-    from pygame import Rect, Surface, draw, display, font, surfarray, transform
+    from pygame import Rect, draw, display, font
 
     pygame.init()
-    screen = display.set_mode(WINDOW_SIZE)
-    display.set_caption("Forest Population")
+    screen = display.set_mode(WINDOW_SIZE, pygame.RESIZABLE)
+    display.set_caption("Life Census")
     clock = pygame.time.Clock()
-    title_font = font.SysFont(theme["font"], 18, bold=True)
-    hero_font = font.SysFont("Arial", 28, bold=True)
+    title_font = font.SysFont(theme["font"], 16, bold=True)
+    hero_font = font.SysFont("Arial", 14, bold=True)
     label_font = font.SysFont("Arial", 12)
     small_font = font.SysFont("Arial", 11)
+    bold_font = font.SysFont("Arial", 11, bold=True)
 
-    tabs = ["Total Population", "By Biome", "By Level"]
-    tab_rects = [Rect(12 + i * 172, 14, 168, 30) for i in range(len(tabs))]
-    tab = 0
-    chart_rect = Rect(12, 44, 520, 484)
-    density_rect = Rect(544, 44, 264, 400)
-    summary_rect = Rect(544, 452, 264, 76)
+    # The menu for the stat, and the one for which kinds of life to show, where any number can be checked. open_menu is the
+    # one whose list is open, or None. The lists open under the menus, over the panels
+    stat_menu, life_menu = Rect(12, 12, 170, 26), Rect(190, 12, 200, 26)
+    stat = POPULATION
+    shown = [life.key for life in LIFE]
+    open_menu = None
 
-    names = []
-    valid = None
-    density = None
-    dominant = None
-    ticks, totals, biome_counts, level_counts = [], [], [], []
+    # How many tiles each type of each kind of life could live on, from available_tiles
+    available = {}
+    # The tick of each sample, and the summary of each kind of life at that sample, from summarize
+    ticks = []
+    samples = []
+    # The fewest ticks between the samples that are kept
+    spacing = SAMPLE_EVERY
 
-    def theme_strip(width, height):
-        """The loading bar's diagonal color bands, drawn the same way as GraphicData.create_loading_bar_cache."""
-        colors = theme["bar_colors"]
-        strip = Surface((width, height))
-        strip.fill(colors[0])
-        for i in range(1, len(colors)):
-            start_x = (i - 0.5) / (len(colors) + 1) * width
-            draw.polygon(strip, colors[i], ((start_x, height), (start_x + height, 0), (width, 0), (width, height)))
-        return strip
+    log = True
+    # The part of the time and of the axis that is zoomed in on, as (low, high), or None for everything. The one of the axis is on
+    # the scale of to_scale. While time_view reaches the newest sample, it moves along with new ones
+    time_view = value_view = None
+    # All of the axis, when it isn't zoomed in on. The graph sets this, to fit the values
+    value_limits = (0, 1)
+    # Where the mouse was pressed on the graph to drag it, with the views from then, or None
+    drag = None
+    # When the graph was last clicked, to notice double clicks
+    last_click = -1000
+    # How far the legend is scrolled down, in pixels, and how far it can be
+    scroll = scroll_limit = 0
 
-    header = theme_strip(WINDOW_SIZE[0], 6)
-    tab_strip = theme_strip(168, 4)
+    header = None
+    # These follow the size of the window
+    chart_rect = summary_rect = plot = axis_rect = legend_rect = log_button = reset_button = Rect(0, 0, 0, 0)
+    # What the window looked like when it was last drawn, to leave out drawing the same again
+    drawn = None
 
     def text(string, font_, color, position, align="left"):
         image = font_.render(string, True, color)
@@ -170,40 +360,56 @@ def run_window(messages, theme):
         """Mix a color towards the plot background, so lines that aren't highlighted step back."""
         return tuple(round(c * (1 - amount) + p * amount) for c, p in zip(color, PLOT))
 
-    def nice_scale(highest):
-        """A round top for an axis and the step between its gridlines, such as 0 to 1500 in steps of 500."""
-        rough = max(highest, 1) / 4
-        magnitude = 10 ** math.floor(math.log10(rough))
-        step = next(m * magnitude for m in (1, 2, 5, 10) if m * magnitude >= rough)
-        step = max(1, int(step))
-        return max(step, math.ceil(highest / step) * step), step
+    def option_rects(menu, count):
+        """Where the options of a menu's open list are."""
+        return [Rect(menu.left, menu.bottom + i * 26, menu.width, 26) for i in range(count)]
 
-    def plot_axes(plot, top):
+    def time_limits():
+        return ticks[0], ticks[-1]
+
+    def draw_line(series, points, color, width):
+        """Draw the line of a series through an array of points."""
+        for piece in split_dashes(points, series.dashes) if series.dashes else [points]:
+            draw.lines(screen, color, False, piece.tolist(), width)
+
+    def draw_button(rect, label, mouse, checked=None):
+        """A small button, with a check box if checked is True or False."""
+        over = mouse is not None and rect.collidepoint(mouse)
+        draw.rect(screen, TOOLTIP if over else PLOT, rect, border_radius=4)
+        draw.rect(screen, TOOLTIP_BORDER, rect, 1, border_radius=4)
+        left = rect.left + 7
+        if checked is not None:
+            box = Rect(left, rect.centery - 5, 10, 10)
+            draw.rect(screen, INK, box, 1)
+            if checked: draw.rect(screen, INK, box.inflate(-4, -4))
+            left += 15
+        text(label, small_font, INK, (left, rect.centery - 7))
+
+    def draw_scrollbar(area, height):
+        """Show how far an area is scrolled, if its contents, which are height pixels high, don't fit."""
+        if height <= area.height: return
+        size = max(area.height * area.height // height, 16)
+        top = area.top + (area.height - size) * scroll // (height - area.height)
+        draw.rect(screen, TOOLTIP_BORDER, (area.right - 4, top, 4, size), border_radius=2)
+
+    def axis_units():
+        """The smallest difference between values of the chosen stat that matters, and the unit of its logarithmic scale."""
+        return {CHANGES: (0.1, 1), TILES: (0.01, 0.01)}.get(stat, (1, 1))
+
+    def draw_axes(start, end, low, high):
         """Draw the plot's background, gridlines and axis labels."""
-        draw.rect(screen, PLOT, plot.inflate(8, 8))
-        _, step = nice_scale(top)
-        for value in range(0, top + 1, step):
-            y = plot.bottom - value / top * plot.height
-            draw.line(screen, GRID, (plot.left, y), (plot.right, y))
-            text(f"{value:,}", label_font, INK, (plot.left - 10, y - 7), "right")
-        for i in range(5):
-            tick = ticks[0] + (ticks[-1] - ticks[0]) * i / 4
-            x = plot.left + plot.width * i / 4
-            text(f"{round(tick):,}", label_font, INK, (x, plot.bottom + 8), ["left", "center", "center", "center", "right"][i])
-
-    def line_points(plot, values, top):
-        span = max(ticks[-1] - ticks[0], 1)
-        return [(plot.left + (tick - ticks[0]) / span * plot.width, plot.bottom - value / top * plot.height)
-                for tick, value in zip(ticks, values)]
-
-    def hovered_sample(plot, hover):
-        """The index of the sample closest to the mouse along the time axis, or None if the mouse isn't on the plot."""
-        if hover is None or not plot.inflate(0, 8).collidepoint(hover): return None
-        span = max(ticks[-1] - ticks[0], 1)
-        tick = ticks[0] + (hover[0] - plot.left) / plot.width * span
-        i = bisect.bisect_left(ticks, tick)
-        if i > 0 and (i == len(ticks) or tick - ticks[i - 1] < ticks[i] - tick): i -= 1
-        return i
+        draw.rect(screen, PLOT, plot)
+        previous = math.inf
+        smallest, unit = axis_units()
+        for value in gridlines(low, high, log, smallest, unit):
+            y = plot.bottom - float(to_scale(value, log, unit) - low) / (high - low) * plot.height
+            if previous - y < 14: continue
+            previous = y
+            draw.line(screen, GRID, (plot.left, y), (plot.right - 1, y))
+            text(number(value, stat == TILES), small_font, INK, (plot.left - 6, y - 7), "right")
+        for i, align in enumerate(("left", "center", "center", "right")):
+            text(f"{round(start + (end - start) * i / 3):,}", small_font, INK,
+                 (plot.left + plot.width * i / 3, plot.bottom + 4), align)
 
     def marker(point, color):
         draw.circle(screen, PLOT, point, 6)
@@ -226,150 +432,278 @@ def run_window(messages, theme):
                 x += 14
             text(line, label_font, INK, (x, y))
 
-    def draw_total(hover):
-        text("Total forests", title_font, INK, (chart_rect.left + 14, chart_rect.top + 12))
-        plot = Rect(chart_rect.left + 64, chart_rect.top + 50, chart_rect.width - 84, chart_rect.height - 86)
-        top, _ = nice_scale(max(totals))
-        plot_axes(plot, top)
-        points = line_points(plot, totals, top)
-        draw.lines(screen, LINE, False, points, 2)
-        i = hovered_sample(plot, hover)
-        if i is not None:
-            draw.line(screen, INK, (points[i][0], plot.top), (points[i][0], plot.bottom))
-            marker(points[i], LINE)
-            tooltip([f"Tick {ticks[i]:,}", f"{totals[i]:,} forests"], points[i])
+    def make_series():
+        """The lines of the chosen stat, for the kinds of life that are shown."""
+        lines = []
+        for life in LIFE:
+            if life.key not in shown: continue
+            of_life = [sample[life.key] for sample in samples]
+            if stat == POPULATION:
+                lines.append(Series(life, life.name, life.name, life.color, None, [sum(sample["types"]) for sample in of_life]))
+                continue
+            if stat == BY_TYPE:
+                lines += type_series(life, [sample["types"] for sample in of_life])
+                continue
+            if stat == TILES:
+                # As percentages, because each of them has a different number of tiles that it could live on
+                rooms = available[life.key]
+                lines += type_series(life, [[100 * taken / room if room else 0 for taken, room in zip(sample["types"], rooms)]
+                                            for sample in of_life])
+                continue
+            if stat == BY_LEVEL:
+                labels = [f"Level {level}" for level in range(1, len(life.level_colors) + 1)]
+                colors, dashes = life.level_colors, [None] * len(labels)
+                values = [sample["levels"] for sample in of_life]
+            else:
+                labels, colors, dashes = ["Births", "Deaths"], [life.color] * 2, [None, DEATH_DASHES]
+                values = rates_per_minute(ticks, [sample["changes"] for sample in of_life])
+            lines += [Series(life, label, f"{life.name}: {label}", color, dash, list(line))
+                      for label, color, dash, line in zip(labels, colors, dashes, zip(*values))]
+        return lines
 
-    def draw_series(title, labels, colors, history, columns, hover):
-        """A line chart with one line per series, such as one per biome or per level, and a legend under it.
-        history[sample][series] is the value of a series at that sample."""
-        text(title, title_font, INK, (chart_rect.left + 14, chart_rect.top + 12))
-        rows = math.ceil(len(labels) / columns)
-        plot = Rect(chart_rect.left + 64, chart_rect.top + 50, chart_rect.width - 84, chart_rect.height - 94 - 18 * rows)
-        top, _ = nice_scale(max(max(values) for values in history))
-        plot_axes(plot, top)
-        lines = [line_points(plot, [values[s] for values in history], top) for s in range(len(labels))]
+    def draw_graph(hover):
+        """One graph with a line for every series of the chosen stat, and a legend beside it."""
+        nonlocal value_limits, scroll, scroll_limit
+        lines = make_series()
+        smallest, unit = axis_units()
+        percent = stat == TILES
+        start, end = time_view or time_limits()
+        # The samples in view, and one more on both sides so that the lines run up to the edges
+        first = max(bisect.bisect_right(ticks, start) - 1, 0)
+        last = min(bisect.bisect_left(ticks, end) + 1, len(ticks))
+        times = np.array(ticks[first:last])
+        values = np.array([line.values[first:last] for line in lines], dtype=float)
 
-        # The legend under the plot, with each series' latest value
-        width = (chart_rect.width - 28) // columns
-        legend = [Rect(chart_rect.left + 14 + (s % columns) * width, plot.bottom + 32 + (s // columns) * 18, width - 16, 16)
-                  for s in range(len(labels))]
+        # The axis fits the values in view, unless it is zoomed in on too
+        highest = max(values.max(), 4 * smallest)
+        step = nice_step(highest, smallest)
+        value_limits = 0, float(to_scale(highest * 1.1 if log else math.ceil(highest / step - 1e-9) * step, log, unit))
+        low, high = value_view or value_limits
+
+        draw.rect(screen, theme["panel"], chart_rect)
+        note = {CHANGES: "Births and deaths per minute, over 5 minutes", TILES: "Share of the tiles that it could live on"}.get(
+            stat, "Scroll: zoom time. On the axis: zoom values. Drag: move")
+        text(note, small_font, INK, (chart_rect.left + 10, chart_rect.top + 8))
+        draw_button(log_button, "Log scale", hover, log)
+        if time_view or value_view: draw_button(reset_button, "Reset zoom", hover)
+        draw_axes(start, end, low, high)
+
+        x = plot.left + (times - start) / (end - start) * plot.width
+        y = plot.bottom - (to_scale(values, log, unit) - low) / (high - low) * plot.height
+
+        # The rows of the legend: every series, under the name of its kind of life if there is more than one of it
+        rows = []
+        for s, line in enumerate(lines):
+            if line.label != line.life.name and (s == 0 or lines[s - 1].life is not line.life): rows.append(line.life.name)
+            rows.append(s)
+        scroll_limit = max(len(rows) * 15 - legend_rect.height, 0)
+        scroll = min(scroll, scroll_limit)
+        entries = [Rect(legend_rect.left, legend_rect.top + 15 * i - scroll, legend_rect.width - 8, 15) for i in range(len(rows))]
 
         # Pick the series to highlight: the legend entry under the mouse, or on the plot, the line closest to it
-        i = hovered_sample(plot, hover)
-        highlight = next((s for s, entry in enumerate(legend) if hover and entry.collidepoint(hover)), None)
-        if highlight is None and i is not None:
-            highlight = min(range(len(labels)), key=lambda s: abs(lines[s][i][1] - hover[1]))
+        highlight = i = None
+        if hover and legend_rect.collidepoint(hover):
+            highlight = next((row for row, entry in zip(rows, entries) if entry.collidepoint(hover) and row in range(len(lines))), None)
+        elif hover and plot.collidepoint(hover):
+            i = int(np.abs(x - hover[0]).argmin())
+            # Zoomed in far, the closest sample can be just outside of the plot
+            if plot.left - 1 <= x[i] <= plot.right + 1: highlight = int(np.abs(y[:, i] - hover[1]).argmin())
+            else: i = None
 
-        for s, points in enumerate(lines):
+        screen.set_clip(plot)
+        for s, line in enumerate(lines):
             if s == highlight: continue
-            color = fade(colors[s], 0.7) if highlight is not None else colors[s]
-            draw.lines(screen, color, False, points, 1 if highlight is not None else 2)
-        if highlight is not None:
-            draw.lines(screen, colors[highlight], False, lines[highlight], 3)
-
-        for s, (label, entry) in enumerate(zip(labels, legend)):
-            color = colors[s] if highlight in (None, s) else fade(colors[s], 0.7)
-            draw.line(screen, color, (entry.left, entry.centery), (entry.left + 14, entry.centery), 3)
-            ink = INK if highlight in (None, s) else fade(INK, 0.6)
-            text(label, label_font, ink, (entry.left + 20, entry.top + 1))
-            text(f"{history[-1][s]:,}", label_font, ink, (entry.right - 4, entry.top + 1), "right")
-
+            faded = highlight is not None
+            draw_line(line, np.column_stack((x, y[s])), fade(line.color, 0.7) if faded else line.color, 1 if faded else 2)
+        if highlight is not None: draw_line(lines[highlight], np.column_stack((x, y[highlight])), lines[highlight].color, 3)
         if i is not None:
-            x = lines[0][i][0]
-            draw.line(screen, INK, (x, plot.top), (x, plot.bottom))
-            if highlight is not None: marker(lines[highlight][i], colors[highlight])
-            # Every series at that tick, largest first, with the highlighted one marked
-            order = sorted(range(len(labels)), key=lambda s: -history[i][s])
-            rows = [f"Tick {ticks[i]:,}"] + [(colors[s], f"{'> ' if s == highlight else ''}{labels[s]}: "
-                                              f"{history[i][s]:,}") for s in order]
-            tooltip(rows, (x, plot.centery))
+            draw.line(screen, INK, (x[i], plot.top), (x[i], plot.bottom))
+            marker((x[i], y[highlight, i]), lines[highlight].color)
 
-    def draw_density():
-        draw.rect(screen, theme["panel"], density_rect)
-        text("Forest density", title_font, INK, (density_rect.left + 12, density_rect.top + 10))
-        area = Rect(density_rect.left + 12, density_rect.top + 38, 240, 240)
-        if valid is None or density is None: return
-        # Each cell takes the color of its most common forest biome, faded towards bare land where there are fewer
-        # forests. Any forest at all shows at least a quarter of the color, so lone forests can still be seen
-        share = np.where(valid > 0, density / np.maximum(valid, 1), 0.0)
-        strength = np.where(density > 0, 0.25 + 0.75 * np.clip(share, 0, 1), 0.0)[:, :, None]
-        biome_colors = np.array(BIOME_COLORS, dtype=float)[dominant]
-        colors = np.array(EMPTY_LAND, dtype=float) * (1 - strength) + biome_colors * strength
-        colors[valid == 0] = theme["water"]
-        image = surfarray.make_surface(colors.astype(np.uint8))
-        # Keep the map's shape, scaled to fit the area
-        scale = min(area.width / image.get_width(), area.height / image.get_height())
-        size = (round(image.get_width() * scale), round(image.get_height() * scale))
-        screen.blit(transform.scale(image, size), (area.centerx - size[0] / 2, area.centery - size[1] / 2))
+        # Each series with its latest value
+        screen.set_clip(legend_rect)
+        for row, entry in zip(rows, entries):
+            if isinstance(row, str):
+                text(row, bold_font, INK, (entry.left, entry.top + 1))
+                continue
+            line, ink = lines[row], INK if highlight in (None, row) else fade(INK, 0.6)
+            color = line.color if highlight in (None, row) else fade(line.color, 0.7)
+            draw_line(line, np.array([(entry.left, entry.centery), (entry.left + 18, entry.centery)]), color, 3)
+            text(line.label, small_font, ink, (entry.left + 23, entry.top + 1))
+            text(number(line.values[-1], percent), small_font, ink, (entry.right, entry.top + 1), "right")
+        draw_scrollbar(legend_rect, len(rows) * 15)
+        screen.set_clip(None)
 
-        # The legend: what the fading means, then every biome's color
-        y = area.bottom + 6
-        text("Color: most common biome. Paler: fewer forests", small_font, INK, (area.left, y))
-        swatch = Rect(area.left, y + 18, 9, 9)
-        # The middle column holds Mediterranean, the longest name, so it is the widest
-        column_x = [0, 72, 164]
-        for b, name in enumerate(list(names) + ["No trees"]):
-            column, row = b % 3, b // 3
-            x = area.left + column_x[column]
-            color = BIOME_COLORS[b] if b < len(names) else theme["water"]
-            draw.rect(screen, color, (x, swatch.top + row * 15, 9, 9))
-            text(name, small_font, INK, (x + 13, swatch.top + row * 15 - 2))
+        if i is None: return
+        # The series at that tick, largest first, with the highlighted one marked. If there are too many, only the ones around it
+        order = sorted(range(len(lines)), key=lambda s: -values[s, i])
+        room = min(10, plot.height // 16 - 3)
+        begin = max(min(order.index(highlight) - room // 2, len(order) - room), 0)
+        listed = order[begin:begin + room]
+        more = [f"{len(order) - len(listed)} more in the legend"] if len(listed) < len(order) else []
+        tooltip([f"Tick {times[i]:,}"] + [(lines[s].color, f"{'> ' if s == highlight else ''}{lines[s].full_name}: {number(values[s, i], percent)}")
+                                         for s in listed] + more, (x[i], plot.centery))
+
+    def draw_menu(menu, label, options, marked, mouse, boxes=False):
+        """A drop-down menu, and its list if it is open. This goes on top of everything else.
+        marked: the options that are chosen. boxes: whether to show them with check boxes, for menus where several can be."""
+        over = mouse is not None and menu.collidepoint(mouse)
+        is_open = open_menu is menu
+        draw.rect(screen, theme["panel"], menu)
+        draw.rect(screen, theme["gold"] if over or is_open else INK, menu, 2)
+        text(label, label_font, INK, (menu.left + 10, menu.centery - 7))
+        # An arrow that points down, or up while the list is open
+        x, y, tip = menu.right - 16, menu.centery, -3 if is_open else 3
+        draw.polygon(screen, INK, ((x - 5, y - tip), (x + 5, y - tip), (x, y + tip)))
+        if not is_open: return
+        rects = option_rects(menu, len(options))
+        for option, rect in zip(options, rects):
+            draw.rect(screen, GRID if mouse is not None and rect.collidepoint(mouse) else TOOLTIP, rect)
+            if boxes:
+                box = Rect(rect.left + 10, rect.centery - 6, 12, 12)
+                draw.rect(screen, INK, box, 1)
+                if option in marked: draw.lines(screen, INK, False, ((box.left + 2, box.top + 6), (box.left + 5, box.top + 9), (box.left + 9, box.top + 2)), 2)
+            elif option in marked: draw.rect(screen, theme["gold"], (rect.left, rect.top, 4, rect.height))
+            text(option, label_font, INK, (rect.left + (30 if boxes else 10), rect.centery - 7))
+        draw.rect(screen, INK, rects[0].unionall(rects[1:]), 1)
 
     def draw_summary():
+        """How many there are of everything now, whatever the menus are set to."""
         draw.rect(screen, theme["panel"], summary_rect)
-        text(f"{totals[-1]:,}" if totals else "-", hero_font, INK, (summary_rect.left + 12, summary_rect.top + 8))
-        text("forests", label_font, INK, (summary_rect.left + 12, summary_rect.top + 42))
-        right = summary_rect.right - 12
-        text(f"Tick {ticks[-1]:,}" if ticks else "Waiting for the world", label_font, INK, (right, summary_rect.top + 12), "right")
-        if biome_counts:
-            most = max(range(len(names)), key=lambda b: biome_counts[-1][b])
-            text(f"Most: {names[most]}", label_font, INK, (right, summary_rect.top + 30), "right")
-        text("Space in the game runs or pauses it", small_font, INK, (right, summary_rect.bottom - 18), "right")
+        latest = samples[-1] if samples else None
+        columns = math.ceil(len(LIFE) / 2)
+        width = (summary_rect.width - 110) // columns
+        for i, life in enumerate(LIFE):
+            x, y = summary_rect.left + 10 + i % columns * width, summary_rect.top + 3 + i // columns * 30
+            text(f"{sum(latest[life.key]['types']):,}" if latest else "-", hero_font, INK, (x, y))
+            text(life.name, small_font, INK, (x, y + 15))
+        right = summary_rect.right - 10
+        text(f"Tick {ticks[-1]:,}" if ticks else "No world yet", label_font, INK, (right, summary_rect.top + 5), "right")
+        text("Space in the game", small_font, INK, (right, summary_rect.top + 33), "right")
+        text("runs or pauses it", small_font, INK, (right, summary_rect.top + 46), "right")
+
+    def graph_shown():
+        return bool(shown) and len(ticks) >= 2
 
     while True:
+        changed = False
         for event in pygame.event.get():
+            changed = True
             if event.type == pygame.QUIT:
                 pygame.quit()
                 return
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == pygame.BUTTON_LEFT:
-                for i, rect in enumerate(tab_rects):
-                    if rect.collidepoint(event.pos): tab = i
+                picked = None
+                if open_menu:
+                    rects = option_rects(open_menu, len(STATS) if open_menu is stat_menu else len(LIFE) + 1)
+                    picked = next((i for i, rect in enumerate(rects) if rect.collidepoint(event.pos)), None)
+                if picked is not None and open_menu is life_menu:
+                    # Check or uncheck it. The list stays open to pick more
+                    if picked == 0:
+                        shown = [] if len(shown) == len(LIFE) else [life.key for life in LIFE]
+                        continue
+                    key = LIFE[picked - 1].key
+                    shown = [life.key for life in LIFE if (life.key in shown) != (life.key == key)]
+                    continue
+                if picked is not None:
+                    stat = STATS[picked]
+                    # The values of another stat are in another range, but the same time can still be interesting
+                    value_view, scroll = None, 0
+                # Any other click closes the list, and one on a menu opens that one
+                clicked = next((menu for menu in (stat_menu, life_menu) if menu.collidepoint(event.pos)), None)
+                was_open, open_menu = open_menu, clicked if picked is None and clicked is not open_menu else None
+                if was_open or clicked or not graph_shown(): continue
+                if log_button.collidepoint(event.pos): log, value_view = not log, None
+                elif reset_button.collidepoint(event.pos): time_view = value_view = None
+                elif plot.collidepoint(event.pos):
+                    now = pygame.time.get_ticks()
+                    if now - last_click < 350: time_view = value_view = None
+                    else: drag = event.pos, time_view, value_view
+                    last_click = now
+            if event.type == pygame.MOUSEBUTTONUP and event.button == pygame.BUTTON_LEFT: drag = None
+            if event.type == pygame.MOUSEMOTION and drag and graph_shown():
+                (x, y), times, values = drag
+                if times:
+                    span = times[1] - times[0]
+                    time_view = move_range((times[0] - (event.pos[0] - x) / plot.width * span, span), time_limits())
+                if values:
+                    span = values[1] - values[0]
+                    limits = 0, max(value_limits[1], values[1])
+                    value_view = move_range((values[0] + (event.pos[1] - y) / plot.height * span, span), limits)
+            if event.type == pygame.MOUSEWHEEL and not open_menu and not drag:
+                position = pygame.mouse.get_pos()
+                # Some systems turn scrolling with Shift into scrolling sideways
+                amount = event.y or event.x
+                if graph_shown() and (plot.collidepoint(position) or axis_rect.collidepoint(position)):
+                    factor = 0.8 ** amount
+                    if axis_rect.collidepoint(position) or pygame.key.get_mods() & pygame.KMOD_SHIFT:
+                        low, high = value_view or value_limits
+                        center = high - (position[1] - plot.top) / plot.height * (high - low)
+                        limits = 0, max(value_limits[1], high)
+                        shortest = 0.15 if log else 4 * axis_units()[0]
+                        value_view = zoom_range((low, high), limits, center, factor, shortest)
+                    else:
+                        start, end = time_view or time_limits()
+                        center = start + (position[0] - plot.left) / plot.width * (end - start)
+                        time_view = zoom_range((start, end), time_limits(), center, factor, 5 * spacing)
+                elif legend_rect.collidepoint(position): scroll = min(max(scroll - 30 * amount, 0), scroll_limit)
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE: open_menu = None
 
         # Take in everything the game has sent since the last frame
         while True:
             try: message = messages.get_nowait()
             except queue.Empty: break
+            changed = True
             if message[0] == "world":
-                _, valid, names = message
-                ticks, totals, biome_counts, level_counts = [], [], [], []
+                _, available = message
+                ticks, samples = [], []
+                time_view = value_view = drag = None
+                spacing = SAMPLE_EVERY
             elif message[0] == "sample":
-                _, tick, counts, levels, density, dominant = message
+                _, tick, summary = message
                 if ticks and tick <= ticks[-1]: continue
+                # Rounding can leave the view a tiny bit short of the newest sample
+                if time_view and not drag and time_view[1] >= ticks[-1] - 1:
+                    time_view = time_view[0] + tick - ticks[-1], tick
+                # The newest sample is always shown, but it is only kept if it is far enough from the one before it
+                if len(ticks) > 1 and ticks[-1] - ticks[-2] < spacing:
+                    ticks.pop()
+                    samples.pop()
                 ticks.append(tick)
-                totals.append(sum(counts))
-                biome_counts.append(counts)
-                level_counts.append(levels)
+                samples.append(summary)
                 if len(ticks) > MAX_SAMPLES:
-                    ticks, totals, biome_counts, level_counts = ticks[::2], totals[::2], biome_counts[::2], level_counts[::2]
+                    spacing *= 2
+                    ticks, samples = ticks[::2], samples[::2]
 
-        screen.fill(theme["background"])
-        screen.blit(header, (0, 0))
-        for i, (name, rect) in enumerate(zip(tabs, tab_rects)):
-            draw.rect(screen, theme["panel"] if i == tab else GRID, rect)
-            if i == tab: screen.blit(tab_strip, rect.topleft)
-            text(name, label_font, INK, (rect.centerx, rect.centery - 6), "center")
-        text("Forest Census", title_font, theme["gold"], (WINDOW_SIZE[0] - 12, 18), "right")
-        draw.rect(screen, theme["panel"], chart_rect)
+        mouse = pygame.mouse.get_pos() if pygame.mouse.get_focused() else None
+        screen = display.get_surface()
+        size = max(screen.get_width(), MIN_SIZE[0]), max(screen.get_height(), MIN_SIZE[1])
+        if changed or drawn != (mouse, size):
+            drawn = mouse, size
+            summary_rect = Rect(12, size[1] - 74, size[0] - 24, 64)
+            chart_rect = Rect(12, 46, size[0] - 24, summary_rect.top - 54)
+            legend_rect = Rect(chart_rect.right - 158, chart_rect.top + 32, 152, chart_rect.height - 40)
+            plot = Rect(chart_rect.left + 46, chart_rect.top + 32, legend_rect.left - chart_rect.left - 56, chart_rect.height - 56)
+            axis_rect = Rect(chart_rect.left, plot.top, plot.left - chart_rect.left, plot.height)
+            log_button = Rect(chart_rect.right - 84, chart_rect.top + 6, 76, 19)
+            reset_button = Rect(log_button.left - 82, log_button.top, 76, 19)
+            if header is None or header.get_width() != size[0]: header = theme_strip(theme, size[0], 6)
 
-        hover = pygame.mouse.get_pos() if pygame.mouse.get_focused() else None
-        if len(ticks) < 2:
-            text("Waiting for the simulation to run", title_font, INK, (chart_rect.centerx, chart_rect.centery - 10), "center")
-        elif tab == 0: draw_total(hover)
-        elif tab == 1: draw_series("Forests per biome", names, BIOME_COLORS, biome_counts, 3, hover)
-        else: draw_series("Forests per level", [f"Level {level}" for level in range(1, MAX_LEVEL + 1)],
-                          LEVEL_COLORS, level_counts, 3, hover)
-        draw_density()
-        draw_summary()
-
-        display.update()
+            screen.fill(theme["background"])
+            screen.blit(header, (0, 0))
+            text("Life Census", title_font, theme["gold"], (size[0] - 12, 16), "right")
+            # The charts don't react to the mouse while a list is in front of them
+            hover = None if open_menu else mouse
+            if not shown or len(ticks) < 2:
+                draw.rect(screen, theme["panel"], chart_rect)
+                message = "Waiting for the simulation to run" if shown else "Check something in the second menu to see its stats"
+                text(message, title_font, INK, (chart_rect.centerx, chart_rect.centery - 10), "center")
+            else: draw_graph(hover)
+            draw_summary()
+            names = [life.name for life in LIFE if life.key in shown]
+            draw_menu(stat_menu, stat, STATS, [stat], mouse)
+            if len(names) == len(LIFE): names = [EVERYTHING] + names
+            label = EVERYTHING if EVERYTHING in names else f"{len(names)} kinds of life" if len(names) > 2 else ", ".join(names) or "Nothing"
+            draw_menu(life_menu, label, [EVERYTHING] + [life.name for life in LIFE], names, mouse, boxes=True)
+            display.update()
         clock.tick(FPS)

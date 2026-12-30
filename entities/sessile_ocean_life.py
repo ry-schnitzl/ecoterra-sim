@@ -16,7 +16,7 @@ import numpy as np
 from pygame import SRCALPHA, Surface, Vector2, image, time, transform
 
 import cfg
-from entities.entity import Entity
+from entities.entity import Detail, Entity
 from entities.forest import circle_offsets, scaled
 
 SMALL, LARGE = 0, 1
@@ -83,6 +83,10 @@ class Species:
     # How far away it can spread in tiles, and how much more likely closer tiles are: 1 / distance ** spread_falloff
     spread_distance: int = 7
     spread_falloff: float = 2.0
+    # How many young it tries to have each time it spreads
+    young: int = 1
+    # Whether how far away it spreads is up to a gene that its young inherit, instead of spread_distance. See inherit_gene
+    has_spread_gene: bool = False
     # The chance that it spreads to a random patch anywhere on the map instead, like larvae and seeds that drift away.
     # This is how it comes back to patches where it died out
     drift_chance: float = 0.02
@@ -107,6 +111,16 @@ class Species:
         return SPRITE_SIZE / (SPRITE_TILES * self.sprite_scale)
 
 
+# The gene for how far away a species with has_spread_gene spreads, in tiles. Most have one in CLOSE_GENE, and their young take root
+# up to that far away. With a chance of FAR_CHANCE, the gene of a young one changes to one in FAR_GENE. It then takes root at least
+# FAR_DISTANCE and at most that many tiles away, and so do its own young, until the gene changes back, with a chance of
+# CLOSE_AGAIN_CHANCE for each of them. The diagnostic window doesn't show it
+CLOSE_GENE = (2, 4)
+FAR_GENE = (7, 14)
+FAR_DISTANCE = 5
+FAR_CHANCE = 0.1
+CLOSE_AGAIN_CHANCE = 0.5
+
 EDGE_DISTANCE = 3
 # What a species' river_quality is multiplied by in rivers. It falls evenly from 1 at the height of the beach to
 # RIVER_MOUNTAIN_QUALITY just below cfg.mountains. Any higher it is RIVER_PEAK_QUALITY, so life is rare there: most of
@@ -114,14 +128,20 @@ EDGE_DISTANCE = 3
 RIVER_MOUNTAIN_QUALITY = 0.2
 RIVER_PEAK_QUALITY = 0.08
 
-# Shellfish are half as big as the rest, so they only appear when tiles are twice as wide as GraphicData.entity_min_scale
-SHELL_MIN_SCALE = 20
+# Shellfish are half as big as the rest, so they only appear when tiles are at least this many pixels wide, which is much
+# closer than GraphicData.entity_min_scale. Algae appear at the same zoom
+SHELL_MIN_SCALE = 30
+# Shellfish live, grow and spread 3 times as fast as the rest, because dolphins and stingrays eat them. This alone
+# doesn't change how many there are where nothing eats them
+SHELL_AGE_CHANCE = 0.003
+# Sponges are twice as fast, because fish eat them now and then
+SPONGE_AGE_CHANCE = 0.002
 
 SPECIES = [
     # High ocean tiles: shellfish and sea grass
-    Species("white_clam", STILL, 2, 0, rotates=True, sprite_scale=0.5, min_scale=SHELL_MIN_SCALE, depth=(27, 31), river_quality=0.9, crowded_density=0.25),
-    Species("brown_oyster", STILL, 2, 2, rotates=True, sprite_scale=0.5, min_scale=SHELL_MIN_SCALE, depth=(26, 31), river_quality=0.9, lifetime=120),
-    Species("black_mussel", STILL, 2, 4, rotates=True, sprite_scale=0.5, min_scale=SHELL_MIN_SCALE, depth=(23, 31), river_quality=0.9, crowded_density=0.35, spread_distance=5),
+    Species("white_clam", STILL, 2, 0, rotates=True, sprite_scale=0.5, min_scale=SHELL_MIN_SCALE, age_chance=SHELL_AGE_CHANCE, young=2, has_spread_gene=True, depth=(27, 31), river_quality=0.9, lifetime=125, crowded_density=0.25),
+    Species("brown_oyster", STILL, 2, 2, rotates=True, sprite_scale=0.5, min_scale=SHELL_MIN_SCALE, age_chance=SHELL_AGE_CHANCE, young=2, has_spread_gene=True, depth=(26, 31), river_quality=0.9, lifetime=150),
+    Species("black_mussel", STILL, 2, 4, rotates=True, sprite_scale=0.5, min_scale=SHELL_MIN_SCALE, age_chance=SHELL_AGE_CHANCE, young=2, has_spread_gene=True, depth=(23, 31), river_quality=0.9, lifetime=125, crowded_density=0.35),
     Species("light_sea_grass", ANIMATED, 0, 14, 32, sprites_at_level=MANY, sprite_gap=None, depth=(25, 30), river_quality=0.9, age_to_grow=70, lifetime=85, crowded_density=0.4),
     Species("green_sea_grass", ANIMATED, 0, 10, 32, sprites_at_level=MANY, sprite_gap=None, depth=(24, 29), river_quality=0.9, age_to_grow=80, lifetime=90, crowded_density=0.4),
     Species("dark_sea_grass", ANIMATED, 0, 12, 32, sprites_at_level=MANY, sprite_gap=None, depth=(22, 27), river_quality=0.9, age_to_grow=80, lifetime=90, crowded_density=0.4),
@@ -131,9 +151,9 @@ SPECIES = [
     Species("brain_coral", STILL, 1, 2, depth=(18, 25), lifetime=160, age_to_grow=150, crowded_density=0.25),
     Species("table_coral", STILL, 1, 4, depth=(17, 24), lifetime=150, age_to_grow=140, crowded_density=0.25),
     Species("sea_anemone", ANIMATED, 0, 2, 32, depth=(17, 25), coverage=0.05, crowded_density=0.25),
-    Species("orange_sponge", STILL, 0, 0, depth=(15, 22), coverage=0.05, lifetime=120),
-    Species("pink_sponge", STILL, 0, 4, depth=(14, 21), coverage=0.05, lifetime=120),
-    Species("yellow_sponge", STILL, 0, 2, depth=(12, 19), coverage=0.05, lifetime=120),
+    Species("orange_sponge", STILL, 0, 0, age_chance=SPONGE_AGE_CHANCE, young=2, has_spread_gene=True, depth=(15, 22), coverage=0.05, lifetime=120),
+    Species("pink_sponge", STILL, 0, 4, age_chance=SPONGE_AGE_CHANCE, young=2, has_spread_gene=True, depth=(14, 21), coverage=0.05, lifetime=120),
+    Species("yellow_sponge", STILL, 0, 2, age_chance=SPONGE_AGE_CHANCE, young=2, has_spread_gene=True, depth=(12, 19), coverage=0.05, lifetime=120),
     # Low ocean tiles: kelp
     Species("gold_kelp", ANIMATED, 0, 4, 32, sprites_at_level=MANY, sprite_gap=None, depth=(9, 17), coverage=0.1, patch_size=20, age_to_grow=60, lifetime=80, crowded_density=0.45),
     Species("green_kelp", ANIMATED, 0, 8, 32, sprites_at_level=MANY, sprite_gap=None, depth=(8, 16), coverage=0.1, patch_size=20, age_to_grow=60, lifetime=80, crowded_density=0.45),
@@ -283,10 +303,11 @@ def species_layouts(species):
 
 
 @functools.lru_cache
-def spread_offsets(distance, falloff):
-    """The (dx, dy) of every tile within reach and the running total of their weights, for random.choices."""
+def spread_offsets(distance, falloff, nearest=1, farthest=inf):
+    """The (dx, dy) of every tile within distance in any direction, and the running total of their weights, for random.choices.
+    nearest and farthest leave out the ones closer or farther away than that in a straight line."""
     reach = range(-distance, distance + 1)
-    offsets = [(dx, dy) for dx in reach for dy in reach if dx or dy]
+    offsets = [(dx, dy) for dx in reach for dy in reach if nearest <= math.hypot(dx, dy) <= farthest]
     return offsets, list(itertools.accumulate(math.hypot(dx, dy) ** -falloff for dx, dy in offsets))
 
 
@@ -420,12 +441,13 @@ class SessileOceanLife(Entity):
     scaled_zoom = None
     scaled_pixels = 0
 
-    def __init__(self, position, species, level=1, age=0, lifetime=0, spread_age=0, health=100):
+    def __init__(self, position, species, level=1, age=0, lifetime=0, spread_age=0, health=100, spread_gene=None):
         """position: its tile. It is rounded down to whole numbers.
         species: which species it is, as a name such as "red_coral" or an index in SPECIES.
         level: how big it has grown, from 1 to 3.
         age, lifetime, spread_age: how far it is towards growing a level, dying of old age and spreading again. They work
-            the same as for forests, with the settings of its species."""
+            the same as for forests, with the settings of its species.
+        spread_gene: how far away it spreads, if its species has that gene, or None for a random close one."""
         super().__init__((int(position[0]), int(position[1])), health)
         self.index = SPECIES_INDEX[species] if isinstance(species, str) else species
         self.species = SPECIES[self.index]
@@ -433,6 +455,7 @@ class SessileOceanLife(Entity):
         self.age = age
         self.lifetime = lifetime
         self.spread_age = spread_age
+        self.spread_gene = random.randint(*CLOSE_GENE) if spread_gene is None else spread_gene
         # Its own chances each tick, which on_add changes near rivers and the shore. The map updates it on a tick_chance
         # share of the ticks, so that has to be at least as high as both of them
         self.age_chance = self.tick_chance = self.species.age_chance
@@ -443,6 +466,14 @@ class SessileOceanLife(Entity):
 
     def description(self):
         return f"{self.species.name.replace('_', ' ').capitalize()}, level {self._level}"
+
+    def details(self, map):
+        species, level = self.species, self._level - 1
+        return super().details(map) + [
+            Detail.count("Level", self._level, MAX_LEVEL),
+            Detail.count("Growing", self.age, species.age_to_grow * species.grow_lvl_mod[level]),
+            Detail.count("Spreading", self.spread_age, species.age_to_spread * species.spread_lvl_mod[level]),
+            Detail.count("Lifetime", self.lifetime, species.lifetime * species.lifetime_lvl_mod[level])]
 
     @property
     def level(self):
@@ -504,7 +535,7 @@ class SessileOceanLife(Entity):
             self.spread_age += 1
             if self.spread_age >= spread_every:
                 self.spread_age = 0
-                self.spread(map)
+                for _ in range(species.young): self.spread(map)
         grow_every = species.age_to_grow * species.grow_lvl_mod[level]
         if grow_every != inf:
             self.age += 1
@@ -513,6 +544,12 @@ class SessileOceanLife(Entity):
                 self.spread_age = 0
                 self.level += 1
 
+    def inherit_gene(self):
+        """The spread_gene for one of its young: the same as its own, unless it changes."""
+        if self.spread_gene >= FAR_DISTANCE:
+            return random.randint(*CLOSE_GENE) if random.random() < CLOSE_AGAIN_CHANCE else self.spread_gene
+        return random.randint(*FAR_GENE) if random.random() < FAR_CHANCE else self.spread_gene
+
     def spread(self, map):
         """Try to start a new level 1 of the same species nearby, or sometimes far away. It only takes root with the
         rooting_chance of its tile. Returns the new one, or None if it couldn't spread."""
@@ -520,12 +557,14 @@ class SessileOceanLife(Entity):
         quality, grid = habitat.quality[self.index], habitat.grid
         width, height = grid.shape
         left, top = int(self.position.x), int(self.position.y)
+        gene = self.inherit_gene() if species.has_spread_gene else None
         if random.random() < species.drift_chance:
             x, y = random.choice(habitat.tiles[self.index])
             if grid[x, y]: return None
         else:
             # The same as Forest.spread: pick nearby tiles until one is open, and only check them all if that fails
-            offsets, weights = spread_offsets(species.spread_distance, species.spread_falloff)
+            if gene is None: offsets, weights = spread_offsets(species.spread_distance, species.spread_falloff)
+            else: offsets, weights = spread_offsets(gene, species.spread_falloff, FAR_DISTANCE if gene >= FAR_DISTANCE else 1, gene)
             for _ in range(SPREAD_TRIES):
                 # The same as random.choices with these weights, but faster. This runs very often while the world generates
                 dx, dy = offsets[bisect.bisect(weights, random.random() * weights[-1], 0, len(weights) - 1)]
@@ -540,7 +579,7 @@ class SessileOceanLife(Entity):
                 if not open_spots: return None
                 x, y = random.choices(*zip(*open_spots))[0]
         if random.random() >= self.rooting_chance(map, self.index, x, y): return None
-        return self.place(map, (x, y), self.index)
+        return self.place(map, (x, y), self.index, spread_gene=gene)
 
     @staticmethod
     def place(map, position, species, **options):
